@@ -2,6 +2,7 @@
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import { getConfig, loadConfig } from "./config.ts";
+import { init } from "./init.ts";
 import { extractFilesToModify, formatLintReport, lintIssue, type LintReport } from "./lint.ts";
 import {
     applyLabel,
@@ -81,6 +82,7 @@ function helpText(): string {
     return `dmn — autonomous Linear-driven orchestrator
 
 Usage:
+  dmn init [--force]
   dmn run-phase <linear-project-id> [--dry-run] [--lint]
   dmn run <task-id> [<task-id>...] [--dry-run] [--lint]
   dmn lint <task-id-or-path>
@@ -95,6 +97,8 @@ Flags:
              modifying state. Available on run-phase and run.
   --lint     Run the issue-lint pre-flight gate before spawning. Aborts
              if any issue fails spec validation. Off by default.
+  --force    Overwrite hand-edited .claude/commands/ files on re-render.
+             Available on init.
 
 Environment:
   LINEAR_API_TOKEN  Personal API token used to fetch Linear issue bodies.
@@ -1702,6 +1706,7 @@ async function findLatestLogFile(taskId: string): Promise<string | null> {
 }
 
 const subcommands = {
+    "init": init,
     "run-phase": runPhase,
     "run": runTasks,
     "lint": lint,
