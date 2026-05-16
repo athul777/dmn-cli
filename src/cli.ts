@@ -1,0 +1,1708 @@
+#!/usr/bin/env bun
+import { promises as fs } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { extractFilesToModify, formatLintReport, lintIssue, type LintReport } from "./lint.ts";
+import {
+    applyLabel,
+    ensureLabels,
+    flipStatus,
+    getIssueByIdentifier,
+    type IssueRef,
+    type LinearClient,
+    postComment,
+    postProjectUpdate,
+    removeLabel,
+} from "./linear.ts";
+import { logPath, notify } from "./notifier.ts";
+import { pickNext } from "./scheduler.ts";
+import {
+    addWorktree,
+    DEFAULT_BUN_CACHE_DIR,
+    DEFAULT_CLAUDE_DIR,
+    DEFAULT_IMAGE,
+    removeWorktree,
+    spawnContainer,
+} from "./spawner.ts";
+import {
+    buildSnapshot,
+    fetchProjectIssues,
+    type Snapshot,
+} from "./snapshot.ts";
+import {
+    type ActiveRun,
+    archiveRun,
+    defaultStateDirs,
+    readActiveRun,
+    type Task,
+    writeActiveRun,
+} from "./state.ts";
+import {
+    classifyOutcome,
+    discoverPrNumber,
+    type Outcome,
+    readReviewVerdict,
+    readStatus,
+} from "./watcher.ts";
+import {
+    formatValidationReport,
+    validatePhasePlan,
+} from "./validate-plan.ts";
+
+const ORCHESTRATOR_LABELS = [
+    "mandala/in-phase-run",
+    "mandala/needs-human",
+    "mandala/halt",
+    "mandala/auto-discovered-bug",
+];
+
+const DEFAULT_LOGS_ROOT = join(homedir(), ".mandala-orch", "logs");
+
+const HELP = `mandala-orch — autonomous Linear-phase orchestrator
+
+Usage:
+  mandala-orch run-phase <linear-project-id> [--dry-run] [--lint]
+  mandala-orch run <task-id> [<task-id>...] [--dry-run] [--lint]
+  mandala-orch lint <task-id-or-path>
+  mandala-orch validate-phase-plan <plan-path>
+  mandala-orch status
+  mandala-orch halt
+  mandala-orch kill <task-id>
+  mandala-orch logs <task-id>
+
+Flags:
+  --dry-run  Log intended actions without spawning containers or
+             modifying state. Available on run-phase and run.
+  --lint     Run the issue-lint pre-flight gate before spawning. Aborts
+             if any issue fails spec validation. Off by default.
+
+Environment:
+  LINEAR_API_TOKEN  Personal API token used to fetch Linear issue bodies.
+                    Required only when --lint is passed or when using the
+                    \`lint\` / \`validate-phase-plan\` subcommands.
+
+State:
+  Active run: ${defaultStateDirs.activeRun}
+  History:    ${defaultStateDirs.runsHistory}/<run-id>.json
+`;
+
+type Argv = {
+    subcommand: string | undefined;
+    positional: string[];
+    flags: Set<string>;
+};
+
+function parseArgv(rawArgs: string[]): Argv {
+    const positional: string[] = [];
+    const flags = new Set<string>();
+    let subcommand: string | undefined;
+    for (const arg of rawArgs) {
+        if (arg.startsWith("-")) {
+            flags.add(arg);
+            continue;
+        }
+        if (subcommand === undefined) subcommand = arg;
+        else positional.push(arg);
+    }
+    return { subcommand, positional, flags };
+}
+
+function logIntendedActions(steps: string[]): void {
+    console.log("[dry-run] intended actions:");
+    for (let i = 0; i < steps.length; i++) {
+        console.log(`  ${i + 1}. ${steps[i]}`);
+    }
+}
+
+function isIssueId(s: string): boolean {
+    return /^[A-Z]+-\d+$/.test(s);
+}
+
+async function fileExistsInRepo(relPath: string): Promise<boolean> {
+    try {
+        await fs.access(join(process.cwd(), relPath));
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+async function fetchLinearIssueBody(id: string): Promise<string> {
+    const token = resolveLinearToken();
+    if (!token) {
+        throw new Error(
+            "LINEAR_API_TOKEN (or LINEAR_API_KEY) is not set. Required for lint and validate-plan subcommands.",
+        );
+    }
+    if (!isIssueId(id)) throw new Error(`Invalid Linear issue id: ${id}`);
+    const [teamKey, numStr] = id.split("-");
+    const number = parseInt(numStr, 10);
+    const query =
+        "query Issue($number: Float!, $teamKey: String!) { issues(filter: { number: { eq: $number }, team: { key: { eq: $teamKey } } }) { nodes { description } } }";
+    const res = await fetch("https://api.linear.app/graphql", {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json",
+            "Authorization": token,
+        },
+        body: JSON.stringify({ query, variables: { number, teamKey } }),
+    });
+    if (!res.ok) {
+        throw new Error(
+            `Linear API HTTP ${res.status}: ${await res.text()}`,
+        );
+    }
+    const json = await res.json() as {
+        data?: {
+            issues?: { nodes?: Array<{ description?: string | null }> };
+        };
+        errors?: Array<{ message: string }>;
+    };
+    if (json.errors && json.errors.length > 0) {
+        throw new Error(
+            `Linear GraphQL errors: ${
+                json.errors.map((e) => e.message).join("; ")
+            }`,
+        );
+    }
+    const node = json.data?.issues?.nodes?.[0];
+    if (!node) throw new Error(`Issue ${id} not found in Linear`);
+    return node.description ?? "";
+}
+
+async function fetchProjectQueuedTaskIds(projectId: string): Promise<string[]> {
+    const token = resolveLinearToken();
+    if (!token) throw new Error("LINEAR_API_TOKEN (or LINEAR_API_KEY) is not set");
+    const query =
+        "query ProjectIssues($projectId: String!) { project(id: $projectId) { issues { nodes { identifier state { name } } } } }";
+    const res = await fetch("https://api.linear.app/graphql", {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json",
+            "Authorization": token,
+        },
+        body: JSON.stringify({ query, variables: { projectId } }),
+    });
+    if (!res.ok) {
+        throw new Error(
+            `Linear API HTTP ${res.status}: ${await res.text()}`,
+        );
+    }
+    const json = await res.json() as {
+        data?: {
+            project?: {
+                issues?: {
+                    nodes?: Array<
+                        { identifier: string; state: { name: string } }
+                    >;
+                };
+            };
+        };
+        errors?: Array<{ message: string }>;
+    };
+    if (json.errors && json.errors.length > 0) {
+        throw new Error(
+            `Linear GraphQL errors: ${
+                json.errors.map((e) => e.message).join("; ")
+            }`,
+        );
+    }
+    const nodes = json.data?.project?.issues?.nodes ?? [];
+    return nodes
+        .filter((n) => n.state.name === "Queued" || n.state.name === "Todo")
+        .map((n) => n.identifier);
+}
+
+async function preflightLintTaskIds(
+    ids: string[],
+): Promise<{ ok: boolean; reports: Array<{ id: string; report: LintReport }> }> {
+    const reports: Array<{ id: string; report: LintReport }> = [];
+    for (const id of ids) {
+        const body = await fetchLinearIssueBody(id);
+        const report = await lintIssue(body, { fileExists: fileExistsInRepo });
+        reports.push({ id, report });
+    }
+    return {
+        ok: reports.every((r) => r.report.ok),
+        reports,
+    };
+}
+
+async function runPhase(argv: Argv): Promise<number> {
+    const projectId = argv.positional[0];
+    if (!projectId) {
+        console.error("error: run-phase requires a Linear project id");
+        console.error(
+            "usage: mandala-orch run-phase <linear-project-id> [--dry-run] [--lint]",
+        );
+        return 1;
+    }
+    if (argv.flags.has("--lint")) {
+        let queuedIds: string[];
+        try {
+            queuedIds = await fetchProjectQueuedTaskIds(projectId);
+        } catch (e) {
+            console.error(
+                `error: pre-flight lint could not enumerate project issues: ${
+                    (e as Error).message
+                }`,
+            );
+            return 1;
+        }
+        if (queuedIds.length === 0) {
+            console.error(
+                "warning: no Queued or Todo issues found in project; nothing to lint.",
+            );
+        } else {
+            const result = await preflightLintTaskIds(queuedIds);
+            for (const { id, report } of result.reports) {
+                console.error(formatLintReport(report, id));
+            }
+            if (!result.ok) {
+                console.error(
+                    "error: pre-flight lint failed for one or more snapshotted issues; aborting spawn.",
+                );
+                return 1;
+            }
+        }
+    }
+    const dryRun = argv.flags.has("--dry-run");
+    if (dryRun) {
+        console.log(`[dry-run] run-phase`);
+        console.log(`  linear_project_id: ${projectId}`);
+        logIntendedActions([
+            `Verify no active run at ${defaultStateDirs.activeRun}.`,
+            `Snapshot Todo+Queued issues from Linear project ${projectId}.`,
+            `Mass-flip Todo → Queued; apply 'mandala/in-phase-run' label.`,
+            `Build immutable task list with linear_blocked_by + files_to_modify.`,
+            `Write active-run.json (status=running).`,
+            `Loop: pickNext → spawn implement container → watch → spawn review container → mark Done or Todo.`,
+            `On queue empty: archive active-run.json → runs/<run-id>.json; macOS notification.`,
+        ]);
+        return 0;
+    }
+    return await executePhaseRunLive(projectId);
+}
+
+async function runTasks(argv: Argv): Promise<number> {
+    const taskIds = argv.positional;
+    if (taskIds.length === 0) {
+        console.error("error: run requires at least one task id (e.g., MAN-232)");
+        console.error(
+            "usage: mandala-orch run <task-id> [<task-id>...] [--dry-run] [--lint]",
+        );
+        return 1;
+    }
+    if (argv.flags.has("--lint")) {
+        let result;
+        try {
+            result = await preflightLintTaskIds(taskIds);
+        } catch (e) {
+            console.error(
+                `error: pre-flight lint could not fetch issue body: ${
+                    (e as Error).message
+                }`,
+            );
+            return 1;
+        }
+        for (const { id, report } of result.reports) {
+            console.error(formatLintReport(report, id));
+        }
+        if (!result.ok) {
+            console.error(
+                "error: pre-flight lint failed for one or more issues; aborting spawn.",
+            );
+            return 1;
+        }
+    }
+    const dryRun = argv.flags.has("--dry-run");
+    if (dryRun) {
+        console.log(`[dry-run] run`);
+        console.log(`  tasks: ${taskIds.join(", ")}`);
+        logIntendedActions([
+            `Verify no active run at ${defaultStateDirs.activeRun}.`,
+            `Fetch each task from Linear; reject any not in Queued state.`,
+            `Build immutable task list (no project filter).`,
+            `Write active-run.json (status=running, type=tasks).`,
+            `Loop: pickNext → spawn implement container → watch → spawn review container → mark Done or Todo.`,
+            `On queue empty: archive active-run.json → runs/<run-id>.json; macOS notification.`,
+        ]);
+        return 0;
+    }
+    return await executeRunLive(taskIds);
+}
+
+// ─────────── live run execution (the rest of this file) ───────────
+
+const MAX_STRIKES = 3;
+const MAX_TRANSIENT_RETRIES = 5;
+const TRANSIENT_BASE_BACKOFF_MS = 30_000; // 30s, doubles per retry
+// Max times the review agent may request changes before escalating to a strike.
+// Each revision re-runs implement on the existing worktree (no teardown) then
+// re-reviews. This is separate from the strike counter — revision rounds are
+// expected iteration, not failures.
+const MAX_REVISIONS = 3;
+
+/**
+ * End-to-end live runner for ad-hoc `mandala-orch run`. Validates
+ * pre-conditions, builds the active-run state, executes each task through
+ * implement → review with retry, archives on completion. Failures of a
+ * single task escalate to needs_human and the run continues
+ * (skip-and-continue policy). Reuses the shared runLoop with empty
+ * blockers so explicit task ordering becomes natural Linear-supplied order.
+ */
+async function executeRunLive(taskIds: string[]): Promise<number> {
+    const ctx = await prepareRunContext();
+    if (!ctx.ok) return ctx.exitCode;
+
+    const issueRefs: Map<string, IssueRef> = new Map();
+    for (const id of taskIds) {
+        try {
+            const ref = await getIssueByIdentifier(ctx.linear, id);
+            if (ref.stateName !== "Queued") {
+                console.error(
+                    `error: ${id} is in state '${ref.stateName}'; only 'Queued' tasks can be run.`,
+                );
+                return 1;
+            }
+            issueRefs.set(id, ref);
+        } catch (e) {
+            console.error(
+                `error: could not resolve ${id} from Linear: ${
+                    (e as Error).message
+                }`,
+            );
+            return 1;
+        }
+    }
+
+    const runId = generateRunId();
+    const tasks: Task[] = taskIds.map((id) => ({
+        id,
+        slug: deriveSlug(issueRefs.get(id)!),
+        status: "queued",
+        linear_blocked_by: [],
+        files_to_modify: [],
+        attempts: 0,
+        last_exit_code: null,
+        added_at: new Date().toISOString(),
+        pr_number: null,
+        container_id: null,
+        last_error: null,
+    }));
+    const run: ActiveRun = {
+        run_id: runId,
+        type: "tasks",
+        linear_project_id: null,
+        phase_branch: ctx.phaseBranch,
+        started_at: new Date().toISOString(),
+        ended_at: null,
+        status: "running",
+        tasks,
+        pre_satisfied: [],
+    };
+    await writeActiveRun(run);
+
+    console.log(
+        `[run] ${runId} (${tasks.length} task${
+            tasks.length === 1 ? "" : "s"
+        }, phase=${ctx.phaseBranch})`,
+    );
+
+    const result = await runLoop({
+        run,
+        issueRefs,
+        preSatisfied: new Set(),
+        repoRoot: ctx.repoRoot,
+        ghToken: ctx.ghToken,
+        claudeOauthToken: ctx.claudeOauthToken,
+        linearApiKey: ctx.linearApiKey,
+        linear: ctx.linear,
+    });
+
+    return await finalizeRun({ run, result, projectId: null, linear: ctx.linear, issueRefs });
+}
+
+/**
+ * End-to-end live runner for `mandala-orch run-phase <project-id>`. Pulls
+ * the project's issues from Linear, builds an immutable snapshot (skip
+ * rules, cycle detection, files-to-modify parsing per issue), creates
+ * orchestrator labels if missing, mass-flips Todo → Queued, applies the
+ * `mandala/in-phase-run` label, and runs the unified scheduler loop. On
+ * completion, posts a Linear project update with stats and archives the
+ * run. The snapshot is immutable: issues created mid-run within the same
+ * project are NOT picked up.
+ */
+async function executePhaseRunLive(projectId: string): Promise<number> {
+    const ctx = await prepareRunContext();
+    if (!ctx.ok) return ctx.exitCode;
+
+    let projectIssues;
+    try {
+        projectIssues = await fetchProjectIssues(ctx.linear, projectId);
+    } catch (e) {
+        console.error(
+            `error: could not fetch project ${projectId}: ${
+                (e as Error).message
+            }`,
+        );
+        return 1;
+    }
+
+    const built = buildSnapshot(projectIssues);
+    if (!built.ok) {
+        console.error(
+            `error: dependency cycle detected in project; aborting: ${built.cycle}`,
+        );
+        return 1;
+    }
+    const snapshot: Snapshot = built.snapshot;
+    for (const w of snapshot.warnings) console.error(`warning: ${w}`);
+
+    if (snapshot.tasks.length === 0) {
+        console.log(
+            "no Todo or Queued issues in project; nothing to run.",
+        );
+        return 0;
+    }
+
+    const issueRefs: Map<string, IssueRef> = new Map();
+    let teamId: string | null = null;
+    for (const t of snapshot.tasks) {
+        try {
+            const ref = await getIssueByIdentifier(ctx.linear, t.id);
+            issueRefs.set(t.id, ref);
+            teamId = ref.teamId;
+        } catch (e) {
+            console.error(
+                `error: could not resolve ${t.id} from Linear: ${
+                    (e as Error).message
+                }`,
+            );
+            return 1;
+        }
+    }
+    if (teamId === null) {
+        console.error("error: could not determine team id from snapshot.");
+        return 1;
+    }
+
+    try {
+        await ensureLabels(ctx.linear, teamId, ORCHESTRATOR_LABELS);
+    } catch (e) {
+        console.error(
+            `warning: could not auto-create orchestrator labels: ${
+                (e as Error).message
+            }`,
+        );
+    }
+
+    for (const t of snapshot.tasks) {
+        const issue = issueRefs.get(t.id)!;
+        if (issue.stateName === "Todo") {
+            try {
+                await flipStatus(ctx.linear, issue, "Queued");
+                issue.stateName = "Queued";
+            } catch (e) {
+                console.error(
+                    `warning: could not flip ${t.id} to Queued: ${
+                        (e as Error).message
+                    }`,
+                );
+            }
+        }
+        try {
+            await applyLabel(ctx.linear, issue, "mandala/in-phase-run");
+        } catch (e) {
+            console.error(
+                `warning: could not apply mandala/in-phase-run to ${t.id}: ${
+                    (e as Error).message
+                }`,
+            );
+        }
+    }
+
+    const runId = generateRunId();
+    const tasks: Task[] = snapshot.tasks.map((s) => ({
+        id: s.id,
+        slug: deriveSlug(issueRefs.get(s.id)!),
+        // "In Review" at snapshot time → only the review step needs to run
+        status: s.originalState === "In Review" ? "needs_review" : "queued",
+        linear_blocked_by: [...s.linear_blocked_by],
+        files_to_modify: [...s.files_to_modify],
+        attempts: 0,
+        last_exit_code: null,
+        added_at: new Date().toISOString(),
+        pr_number: null,
+        container_id: null,
+        last_error: null,
+    }));
+    const preSatisfiedArr = [...snapshot.preSatisfied];
+    const run: ActiveRun = {
+        run_id: runId,
+        type: "phase",
+        linear_project_id: projectId,
+        phase_branch: ctx.phaseBranch,
+        started_at: new Date().toISOString(),
+        ended_at: null,
+        status: "running",
+        tasks,
+        pre_satisfied: preSatisfiedArr,
+    };
+    await writeActiveRun(run);
+
+    console.log(
+        `[run-phase] ${runId} (${tasks.length} task${
+            tasks.length === 1 ? "" : "s"
+        }, phase=${ctx.phaseBranch}, project=${projectId})`,
+    );
+
+    const result = await runLoop({
+        run,
+        issueRefs,
+        preSatisfied: new Set(preSatisfiedArr),
+        repoRoot: ctx.repoRoot,
+        ghToken: ctx.ghToken,
+        claudeOauthToken: ctx.claudeOauthToken,
+        linearApiKey: ctx.linearApiKey,
+        linear: ctx.linear,
+        projectId,
+        effort: process.env.CLAUDE_EFFORT,
+    });
+
+    return await finalizeRun({
+        run,
+        result,
+        projectId,
+        linear: ctx.linear,
+        issueRefs,
+    });
+}
+
+// ─────────── shared run helpers ───────────
+
+type RunContext = {
+    ok: true;
+    repoRoot: string;
+    phaseBranch: string;
+    ghToken: string;
+    claudeOauthToken: string | undefined;
+    linearApiKey: string | undefined;
+    linear: LinearClient;
+};
+
+type RunContextErr = { ok: false; exitCode: number };
+
+/**
+ * Validate auth + repo state and check the single-concurrent-run lock.
+ * Centralised so `run` and `run-phase` share the gating logic — a second
+ * run-phase invocation while one is active produces the canonical
+ * "active run in progress" error from one place.
+ */
+async function prepareRunContext(): Promise<RunContext | RunContextErr> {
+    const linearToken = resolveLinearToken();
+    if (!linearToken) {
+        console.error(
+            "error: LINEAR_API_TOKEN (or LINEAR_API_KEY) env var is required for live runs.",
+        );
+        return { ok: false, exitCode: 1 };
+    }
+    const ghToken = await resolveGhToken();
+    if (!ghToken) {
+        console.error(
+            "error: could not resolve GH_TOKEN. Set the env var or run `gh auth login`.",
+        );
+        return { ok: false, exitCode: 1 };
+    }
+    const claudeOauthToken = process.env.CLAUDE_CODE_OAUTH_TOKEN;
+    if (!claudeOauthToken) {
+        console.error(
+            "warning: CLAUDE_CODE_OAUTH_TOKEN not set; falling back to mounted ~/.claude (read-only). Long runs may fail on token refresh.",
+        );
+    }
+    const linearApiKey = process.env.LINEAR_API_KEY ?? process.env.LINEAR_API_TOKEN;
+
+    const existing = await readActiveRun();
+    if (existing && existing.status === "running") {
+        console.error(
+            `error: active run in progress (run_id=${existing.run_id}). Use \`mandala-orch status\` for details, \`mandala-orch halt\` to drain, or wait for completion.`,
+        );
+        return { ok: false, exitCode: 1 };
+    }
+
+    const repoRoot = process.cwd();
+    const phaseBranch = await detectPhaseBranch(repoRoot);
+    if (!phaseBranch) {
+        console.error(
+            "error: could not detect PHASE_BRANCH from CLAUDE.md. Aborting.",
+        );
+        return { ok: false, exitCode: 1 };
+    }
+
+    return {
+        ok: true,
+        repoRoot,
+        phaseBranch,
+        ghToken,
+        claudeOauthToken,
+        linearApiKey,
+        linear: { token: linearToken },
+    };
+}
+
+type RunLoopArgs = {
+    run: ActiveRun;
+    issueRefs: Map<string, IssueRef>;
+    preSatisfied: Set<string>;
+    repoRoot: string;
+    ghToken: string;
+    claudeOauthToken: string | undefined;
+    linearApiKey: string | undefined;
+    linear: LinearClient;
+    /** When set, the run loop re-checks the Linear project after each done task
+     *  and adds any newly Queued issues (dynamically spawned by agents). */
+    projectId?: string;
+    /** Effort level forwarded to every container spawned in this run. */
+    effort?: string;
+};
+
+type RunLoopResult = {
+    halted: boolean;
+};
+
+/**
+ * Schedule-and-execute loop shared by `run` and `run-phase`. Picks the
+ * next runnable task with `pickNext`, executes it, persists state, and
+ * checks for an external halt (operator ran `mandala-orch halt`). Loops
+ * until the queue drains or halt is observed.
+ *
+ * The check happens **before** scheduling each task so a halt issued mid-
+ * run never spawns a new container; the in-flight task (if any) finishes
+ * naturally because halt does not kill containers.
+ */
+async function runLoop(args: RunLoopArgs): Promise<RunLoopResult> {
+    const { run, issueRefs, preSatisfied, linear } = args;
+    while (true) {
+        if (await detectExternalHalt(run.run_id)) {
+            console.log(
+                `[run] halt observed; draining (no new tasks will spawn).`,
+            );
+            return { halted: true };
+        }
+        const next = pickNext(run.tasks, preSatisfied);
+        if (next === null) return { halted: false };
+        const issue = issueRefs.get(next.id);
+        if (!issue) {
+            console.error(
+                `[${next.id}] no IssueRef in memory; marking needs_human and continuing.`,
+            );
+            next.status = "needs_human";
+            next.last_error = "missing IssueRef at scheduling time";
+            await writeActiveRun(run);
+            continue;
+        }
+        const result = await executeTask({
+            task: next,
+            issue,
+            run,
+            repoRoot: args.repoRoot,
+            ghToken: args.ghToken,
+            claudeOauthToken: args.claudeOauthToken,
+            linearApiKey: args.linearApiKey,
+            linear,
+            effort: args.effort,
+        });
+        if (result.result === "done") {
+            next.status = "done";
+            await writeActiveRun(run);
+            // After each successful task, re-check Linear for tasks dynamically
+            // spawned by agents (e.g., an implement agent creates a new issue
+            // mid-run). Also refreshes blockers on existing queued tasks so new
+            // blocking relationships (e.g., task 3.5 now blocks task 4) take effect.
+            if (args.projectId) {
+                await discoverDynamicTasks({
+                    run,
+                    preSatisfied,
+                    projectId: args.projectId,
+                    linear,
+                    issueRefs,
+                });
+            }
+        } else {
+            next.status = "needs_human";
+            if (result.failure.kind !== "killed") {
+                await escalateNeedsHuman({
+                    task: next,
+                    issue,
+                    linear,
+                    failure: result.failure,
+                });
+            }
+            await writeActiveRun(run);
+        }
+    }
+}
+
+/**
+ * Re-fetch the Linear project after a task completes and reconcile any newly
+ * Queued issues into the active run. Agents may create new issues during
+ * implementation (e.g., task 3 spawns task 3.5). This function:
+ *   1. Adds new Queued issues to run.tasks (they may block or be blocked by
+ *      existing tasks).
+ *   2. Refreshes linear_blocked_by for all existing queued tasks (so a newly
+ *      created blocker relationship is visible to the scheduler immediately).
+ *   3. Adds newly Done issues to preSatisfied.
+ */
+async function discoverDynamicTasks(args: {
+    run: ActiveRun;
+    preSatisfied: Set<string>;
+    projectId: string;
+    linear: LinearClient;
+    issueRefs: Map<string, IssueRef>;
+}): Promise<void> {
+    const { run, preSatisfied, projectId, linear, issueRefs } = args;
+    let freshIssues: Awaited<ReturnType<typeof fetchProjectIssues>>;
+    try {
+        freshIssues = await fetchProjectIssues(linear, projectId);
+    } catch (e) {
+        console.error(`[run] dynamic-task refresh failed: ${(e as Error).message}; continuing`);
+        return;
+    }
+
+    const existingIds = new Set(run.tasks.map((t) => t.id));
+    let discovered = 0;
+
+    for (const issue of freshIssues) {
+        // Add newly Done or Canceled issues to preSatisfied — both are terminal
+        // states that will never produce work, so they satisfy blockers.
+        if ((issue.stateName === "Done" || issue.stateName === "Canceled") && !preSatisfied.has(issue.identifier) && !existingIds.has(issue.identifier)) {
+            preSatisfied.add(issue.identifier);
+        }
+
+        // Refresh blockers for tasks still in the queue — picks up new blocking
+        // relationships created by agents during the run.
+        const existing = run.tasks.find((t) => t.id === issue.identifier);
+        if (existing && (existing.status === "queued" || existing.status === "needs_review")) {
+            existing.linear_blocked_by = [...issue.blockedBy];
+        }
+
+        // Add brand-new Queued tasks (dynamically spawned by an agent).
+        if (
+            issue.stateName === "Queued" &&
+            !existingIds.has(issue.identifier) &&
+            !preSatisfied.has(issue.identifier)
+        ) {
+            let ref: IssueRef;
+            try {
+                ref = await getIssueByIdentifier(linear, issue.identifier);
+            } catch (e) {
+                console.error(`[run] could not resolve new task ${issue.identifier}: ${(e as Error).message}`);
+                continue;
+            }
+            issueRefs.set(issue.identifier, ref);
+            run.tasks.push({
+                id: issue.identifier,
+                slug: deriveSlug(ref),
+                status: "queued",
+                linear_blocked_by: [...issue.blockedBy],
+                files_to_modify: extractFilesToModify(issue.description ?? ""),
+                attempts: 0,
+                last_exit_code: null,
+                added_at: new Date().toISOString(),
+                pr_number: null,
+                container_id: null,
+                last_error: null,
+            });
+            existingIds.add(issue.identifier);
+            discovered++;
+            console.log(`[run] discovered dynamically spawned task: ${issue.identifier} "${issue.title}"`);
+        }
+    }
+
+    if (discovered > 0) {
+        await writeActiveRun(run);
+    }
+}
+
+/**
+ * Read active-run.json and return true when an external halt request has
+ * been recorded (status flipped to "halted"). When detected, the in-memory
+ * run record is updated so the caller's subsequent finalizeRun writes the
+ * halted state to disk.
+ */
+async function detectExternalHalt(runId: string): Promise<boolean> {
+    const persisted = await readActiveRun();
+    if (!persisted) return false;
+    if (persisted.run_id !== runId) return false;
+    return persisted.status === "halted";
+}
+
+type FinalizeArgs = {
+    run: ActiveRun;
+    result: RunLoopResult;
+    projectId: string | null;
+    linear: LinearClient;
+    issueRefs: Map<string, IssueRef>;
+};
+
+/**
+ * Phase-completion / run-completion handler. Decides the final status,
+ * removes the in-phase-run label from each issue (if applicable), posts
+ * a Linear project update with stats (run-phase only), archives
+ * active-run.json into ~/.mandala-orch/runs/<run-id>.json, and emits the
+ * macOS notification. Idempotent on the disk side — finalizeRun only ever
+ * runs once per orchestrator process invocation.
+ */
+async function finalizeRun(args: FinalizeArgs): Promise<number> {
+    const { run, result, projectId, linear, issueRefs } = args;
+    run.ended_at = new Date().toISOString();
+    const doneCount = run.tasks.filter((t) => t.status === "done").length;
+    const failedCount = run.tasks.filter(
+        (t) => t.status === "needs_human" || t.status === "failed",
+    ).length;
+    const queuedCount = run.tasks.filter((t) => t.status === "queued").length;
+    if (result.halted) {
+        run.status = "halted";
+    } else if (failedCount > 0 || queuedCount > 0) {
+        run.status = "complete-with-failures";
+    } else {
+        run.status = "complete";
+    }
+
+    if (projectId !== null) {
+        for (const t of run.tasks) {
+            const issue = issueRefs.get(t.id);
+            if (!issue) continue;
+            try {
+                await removeLabel(linear, issue, "mandala/in-phase-run");
+            } catch (e) {
+                console.error(
+                    `warning: could not remove mandala/in-phase-run from ${t.id}: ${
+                        (e as Error).message
+                    }`,
+                );
+            }
+        }
+        try {
+            await postProjectUpdate(
+                linear,
+                projectId,
+                formatPhaseUpdateBody(run, doneCount, failedCount, queuedCount),
+            );
+        } catch (e) {
+            console.error(
+                `warning: could not post Linear project update: ${
+                    (e as Error).message
+                }`,
+            );
+        }
+    }
+
+    await writeActiveRun(run);
+    const archivePath = await archiveRun(run);
+    console.log(`[run] archived → ${archivePath}`);
+
+    // Phase completion summary — printed for every run, most useful for phase runs.
+    const statusEmoji = (t: Task) => {
+        if (t.status === "done") return "✓";
+        if (t.status === "needs_human" || t.status === "failed") return "✗";
+        return "○";
+    };
+    console.log("\n─────────────────────────────────────────────");
+    console.log(`  Phase complete: ${run.phase_branch}`);
+    console.log(`  Run:            ${run.run_id}`);
+    console.log(`  Result:         ${run.status}`);
+    console.log("  Tasks:");
+    for (const t of run.tasks) {
+        const title = issueRefs.get(t.id)?.title ?? t.id;
+        console.log(`    ${statusEmoji(t)} ${t.id}: ${title} [${t.status}]`);
+    }
+    console.log("─────────────────────────────────────────────\n");
+
+    const notifTitle = result.halted
+        ? "Mandala run halted"
+        : projectId !== null
+        ? failedCount > 0 || queuedCount > 0
+            ? "Mandala phase finished with failures"
+            : "Mandala phase complete"
+        : failedCount > 0 || queuedCount > 0
+        ? "Mandala run finished with failures"
+        : "Mandala run complete";
+    await notify({
+        title: notifTitle,
+        message: `${doneCount}/${run.tasks.length} tasks done`,
+    });
+
+    if (result.halted) return 2;
+    if (failedCount > 0 || queuedCount > 0) return 2;
+    return 0;
+}
+
+function formatPhaseUpdateBody(
+    run: ActiveRun,
+    doneCount: number,
+    failedCount: number,
+    queuedCount: number,
+): string {
+    const lines: string[] = [];
+    lines.push(`**mandala-orch run \`${run.run_id}\` finished.**`);
+    lines.push("");
+    lines.push(`- Status: \`${run.status}\``);
+    lines.push(`- Phase branch: \`${run.phase_branch}\``);
+    lines.push(`- Started: ${run.started_at}`);
+    lines.push(`- Ended: ${run.ended_at}`);
+    lines.push(
+        `- Tasks: ${doneCount} done · ${failedCount} needs-human · ${queuedCount} unstarted (of ${run.tasks.length})`,
+    );
+    if (failedCount > 0) {
+        lines.push("");
+        lines.push("Tasks needing human attention:");
+        for (const t of run.tasks) {
+            if (t.status !== "needs_human" && t.status !== "failed") continue;
+            lines.push(
+                `- \`${t.id}\` — ${t.last_error?.split("\n")[0] ?? "no error captured"}`,
+            );
+        }
+    }
+    lines.push("");
+    lines.push(
+        "Run `/phase-review` when you're ready to open the phase → main PR.",
+    );
+    return lines.join("\n");
+}
+
+type ExecuteTaskArgs = {
+    task: Task;
+    issue: IssueRef;
+    run: ActiveRun;
+    repoRoot: string;
+    ghToken: string;
+    claudeOauthToken: string | undefined;
+    linearApiKey: string | undefined;
+    linear: LinearClient;
+    /** Claude effort level forwarded to the container (e.g. "low", "medium", "max"). */
+    effort?: string;
+};
+
+type TaskFailure =
+    | { kind: "strikes"; strikes: number }
+    | { kind: "transient"; transientRetries: number; strikes: number }
+    | { kind: "killed" };
+
+type TaskResult =
+    | { result: "done" }
+    | { result: "needs_human"; failure: TaskFailure };
+
+/**
+ * Execute one task through the implement → review pipeline with the
+ * 3-strike / transient-backoff retry policy. Returns `{ result: "done" }`
+ * on success (PR merged, Linear status Done) or `{ result: "needs_human",
+ * failure }` when either retry counter exhausts, OR when the operator
+ * issues `mandala-orch kill <task-id>` mid-run. The discriminated `failure`
+ * lets the caller surface the actual exit reason to the human (strike vs
+ * transient exhaustion vs operator kill) instead of conflating them.
+ *
+ * External-kill detection: the kill CLI mutates the task's persisted
+ * status to `needs_human` and `docker kill`s the container. Each loop
+ * iteration re-reads active-run.json and returns immediately on detecting
+ * an externally-imposed needs_human — this prevents the strike/transient
+ * machinery from converting an operator kill into a 3-strike escalation.
+ */
+async function executeTask(args: ExecuteTaskArgs): Promise<TaskResult> {
+    const { task, issue, run, linear } = args;
+    // Capture before overwriting — "needs_review" means the issue was already
+    // "In Review" at snapshot time: implement is done, only review needs to run.
+    const skipImplement = task.status === "needs_review";
+    task.status = "in_progress";
+    await writeActiveRun(run);
+    try {
+        await flipStatus(linear, issue, "In Progress");
+    } catch (e) {
+        console.error(
+            `[${task.id}] warning: could not flip Linear status to In Progress: ${
+                (e as Error).message
+            }`,
+        );
+    }
+
+    let strikes = 0;
+    let transientRetries = 0;
+    while (strikes < MAX_STRIKES && transientRetries < MAX_TRANSIENT_RETRIES) {
+        if (await detectExternalKill(task)) {
+            return { result: "needs_human", failure: { kind: "killed" } };
+        }
+        const cycle = await runOneCycle({ ...args, skipImplement });
+        if (await detectExternalKill(task)) {
+            return { result: "needs_human", failure: { kind: "killed" } };
+        }
+        if (cycle.outcome === "ok") return { result: "done" };
+        task.last_error = cycle.error ?? null;
+        if (cycle.outcome === "transient") {
+            const ms = TRANSIENT_BASE_BACKOFF_MS * Math.pow(2, transientRetries);
+            console.error(
+                `[${task.id}] transient failure (retry ${transientRetries + 1}/${MAX_TRANSIENT_RETRIES}); sleeping ${Math.round(ms / 1000)}s.`,
+            );
+            transientRetries++;
+            await sleep(ms);
+            continue;
+        }
+        // persistent failure
+        strikes++;
+        task.attempts = strikes;
+        await writeActiveRun(run);
+        console.error(
+            `[${task.id}] strike ${strikes}/${MAX_STRIKES}: ${cycle.error ?? "unknown error"}`,
+        );
+        // Reset transient counter on each persistent failure — the next cycle
+        // is a fresh attempt, not a continuation of the prior transient chain.
+        transientRetries = 0;
+    }
+    if (strikes >= MAX_STRIKES) {
+        return { result: "needs_human", failure: { kind: "strikes", strikes } };
+    }
+    return {
+        result: "needs_human",
+        failure: { kind: "transient", transientRetries, strikes },
+    };
+}
+
+/**
+ * Re-read active-run.json and decide whether the operator killed this
+ * task while we were running. Mutates the in-memory task to mirror the
+ * persisted state so the caller's subsequent state writes don't clobber
+ * the operator's intent.
+ */
+async function detectExternalKill(task: Task): Promise<boolean> {
+    const persisted = await readActiveRun();
+    if (!persisted) return false;
+    const ext = persisted.tasks.find((t) => t.id === task.id);
+    if (!ext) return false;
+    if (ext.status === "needs_human") {
+        task.status = "needs_human";
+        if (ext.last_error) task.last_error = ext.last_error;
+        return true;
+    }
+    return false;
+}
+
+type CycleResult =
+    | { outcome: "ok" }
+    | { outcome: "failed" | "transient"; error: string };
+
+async function runOneCycle(
+    args: ExecuteTaskArgs & { skipImplement?: boolean },
+): Promise<CycleResult> {
+    const { task, run, repoRoot } = args;
+    const skipImplement = args.skipImplement ?? false;
+    const slug = task.slug;
+    const worktreeDir = join(repoRoot, ".worktrees", slug);
+
+    // Cleanup any prior worktree from a previous attempt.
+    try {
+        await removeWorktree({ repoRoot, slug });
+    } catch {
+        // ignore; worktree might not exist
+    }
+
+    try {
+        await addWorktree({
+            repoRoot,
+            slug,
+            phaseBranch: run.phase_branch,
+        });
+    } catch (e) {
+        return {
+            outcome: "transient",
+            error: `git worktree add failed: ${(e as Error).message}`,
+        };
+    }
+
+    let prNumber: number | null = task.pr_number;
+
+    if (!skipImplement) {
+        const implementResult = await spawnAndWatch({
+            ...args,
+            worktreeDir,
+            taskType: "implement",
+            prNumber: undefined,
+        });
+        if (implementResult.outcome !== "ok") return implementResult;
+
+        // Retry PR discovery with exponential backoff. A null result after a
+        // successful implement is almost always a transient GitHub API rate-limit,
+        // not a genuinely missing PR. The implement container reported ok, so we
+        // trust the work landed — we just need time for the API to become
+        // available again. Return "transient" (not "failed") if all retries fail
+        // so the cycle retries without burning a strike.
+        prNumber = null;
+        for (let attempt = 0; attempt < 4; attempt++) {
+            prNumber = await discoverPrNumber(slug, repoRoot, { linearId: task.id });
+            if (prNumber !== null) break;
+            if (attempt < 3) {
+                const ms = 30_000 * Math.pow(2, attempt);
+                console.log(
+                    `[${task.id}] PR not found after implement ok; waiting ${Math.round(ms / 1000)}s before rediscovery attempt ${attempt + 2}/4 (possible rate-limit)`,
+                );
+                await new Promise((r) => setTimeout(r, ms));
+            }
+        }
+        if (prNumber === null) {
+            return {
+                outcome: "transient",
+                error: "implement reported ok but PR discovery failed after 4 attempts (likely rate-limit); retrying cycle without penalty",
+            };
+        }
+        task.pr_number = prNumber;
+        await writeActiveRun(run);
+    } else {
+        // Review-only path: implement already ran in a prior session. Discover
+        // the PR if not already stored, then go straight to review.
+        if (prNumber === null) {
+            prNumber = await discoverPrNumber(slug, repoRoot, { linearId: task.id });
+            if (prNumber === null) {
+                return {
+                    outcome: "transient",
+                    error: "could not discover PR for review-only task; retrying",
+                };
+            }
+            task.pr_number = prNumber;
+            await writeActiveRun(run);
+        }
+    }
+
+    // Review + revision loop. If the review agent requests changes, re-run
+    // implement on the SAME worktree (no teardown) so the agent can make
+    // targeted amendments to the existing code and push to the open PR.
+    // Each revision is NOT a strike — it's expected iteration. A genuine
+    // review failure (crash, infra error) or exhausting MAX_REVISIONS returns
+    // a failed/transient result which the outer executeTask strike counter picks up.
+    for (let revision = 0; revision <= MAX_REVISIONS; revision++) {
+        if (revision > 0) {
+            console.log(
+                `[${task.id}] review requested changes (revision ${revision}/${MAX_REVISIONS}); re-implementing on existing worktree`,
+            );
+            // Remove stale verdict file so the implement agent isn't confused by it.
+            try {
+                await fs.unlink(join(worktreeDir, ".mandala-review-verdict"));
+            } catch { /* absent is fine */ }
+
+            const reimplementResult = await spawnAndWatch({
+                ...args,
+                worktreeDir,
+                taskType: "implement",
+                prNumber: undefined,
+            });
+            if (reimplementResult.outcome !== "ok") return reimplementResult;
+        }
+
+        const reviewResult = await spawnAndWatch({
+            ...args,
+            worktreeDir,
+            taskType: "review",
+            prNumber: prNumber!,
+        });
+
+        if (reviewResult.outcome === "ok") return { outcome: "ok" };
+
+        // Distinguish a deliberate "changes needed" decision from a genuine failure.
+        const verdict = await readReviewVerdict(worktreeDir);
+        if (verdict === "changes_needed" && revision < MAX_REVISIONS) {
+            continue; // re-implement and re-review
+        }
+        // Genuine failure or revision limit reached — propagate as a strike.
+        if (revision >= MAX_REVISIONS && verdict === "changes_needed") {
+            return {
+                outcome: "failed",
+                error: `review requested changes ${MAX_REVISIONS} times without approval; escalating`,
+            };
+        }
+        return reviewResult;
+    }
+    // Unreachable, but satisfies TypeScript.
+    return { outcome: "failed", error: "review revision loop exited unexpectedly" };
+}
+
+type SpawnAndWatchArgs = ExecuteTaskArgs & {
+    worktreeDir: string;
+    taskType: "implement" | "review";
+    prNumber: number | undefined;
+};
+
+async function spawnAndWatch(args: SpawnAndWatchArgs): Promise<CycleResult> {
+    const log = await logPath({
+        runId: args.run.run_id,
+        taskId: args.task.id,
+        taskType: args.taskType,
+    });
+    console.log(
+        `[${args.task.id}] spawn ${args.taskType}${
+            args.prNumber !== undefined ? ` PR=${args.prNumber}` : ""
+        } → ${log}`,
+    );
+    const containerName = `mandala-${args.task.id}-${args.taskType}-${Date.now()}`;
+    args.task.container_id = containerName;
+    await writeActiveRun(args.run);
+    const { exitCode } = await spawnContainer(
+        {
+            image: DEFAULT_IMAGE,
+            taskType: args.taskType,
+            linearId: args.taskType === "implement" ? args.task.id : undefined,
+            prNumber: args.prNumber,
+            ghToken: args.ghToken,
+            claudeOauthToken: args.claudeOauthToken,
+            linearApiKey: args.linearApiKey,
+            claudeDir: DEFAULT_CLAUDE_DIR,
+            bunCacheDir: DEFAULT_BUN_CACHE_DIR,
+            worktreeDir: args.worktreeDir,
+            repoRoot: args.repoRoot,
+            containerName,
+            publishDevPort: args.taskType === "implement",
+            effort: args.effort,
+        },
+        { logFile: log },
+    );
+    args.task.container_id = null;
+    const status = await readStatus(args.worktreeDir);
+    const outcome: Outcome = classifyOutcome({ exitCode, status });
+    if (outcome === "ok") return { outcome: "ok" };
+    return {
+        outcome,
+        error: status?.error ??
+            `${args.taskType} container exited ${exitCode} with no status file`,
+    };
+}
+
+async function escalateNeedsHuman(
+    args: {
+        task: Task;
+        issue: IssueRef;
+        linear: LinearClient;
+        // Operator-initiated kills are handled by the runLoop directly —
+        // they're not "failures" the orchestrator needs to escalate on the
+        // operator's behalf. Narrowing the type here makes that contract
+        // load-bearing instead of a comment elsewhere.
+        failure: Exclude<TaskFailure, { kind: "killed" }>;
+    },
+): Promise<void> {
+    const { task, issue, linear, failure } = args;
+    const reasonLine = failure.kind === "strikes"
+        ? `after ${failure.strikes} persistent failures (3-strike limit)`
+        : `after ${failure.transientRetries} consecutive transient failures (transient-retry limit; ${failure.strikes} prior strike${
+            failure.strikes === 1 ? "" : "s"
+        })`;
+    const errorBody = `mandala-orch gave up on ${task.id} ${reasonLine}.\n\n` +
+        `Last error:\n${task.last_error ?? "(no error captured)"}\n\n` +
+        `Inspect logs in \`~/.mandala-orch/logs/\` and the worktree at \`.worktrees/${task.slug}\`. ` +
+        `Once fixed, flip the issue back to Queued and re-run \`mandala-orch run ${task.id}\`.`;
+    try {
+        await flipStatus(linear, issue, "Todo");
+    } catch (e) {
+        console.error(
+            `[${task.id}] warning: failed to flip Linear status to Todo: ${
+                (e as Error).message
+            }`,
+        );
+    }
+    try {
+        await applyLabel(linear, issue, "mandala/needs-human");
+    } catch (e) {
+        console.error(
+            `[${task.id}] warning: failed to apply mandala/needs-human label: ${
+                (e as Error).message
+            }`,
+        );
+    }
+    try {
+        await postComment(linear, issue, errorBody);
+    } catch (e) {
+        console.error(
+            `[${task.id}] warning: failed to post Linear comment: ${
+                (e as Error).message
+            }`,
+        );
+    }
+    await notify({
+        title: `Mandala: ${task.id} needs human attention`,
+        message: task.last_error?.slice(0, 200) ??
+            (failure.kind === "strikes"
+                ? `${failure.strikes}-strike limit hit`
+                : `${failure.transientRetries} consecutive transient failures`),
+        sound: "Basso",
+    });
+    console.error(`[${task.id}] escalated to needs_human.`);
+}
+
+// ─────────── helpers ───────────
+
+function resolveLinearToken(): string | undefined {
+    return process.env.LINEAR_API_TOKEN ?? process.env.LINEAR_API_KEY;
+}
+
+async function resolveGhToken(): Promise<string | null> {
+    if (process.env.GH_TOKEN) return process.env.GH_TOKEN;
+    const proc = Bun.spawn(["gh", "auth", "token"], {
+        stdout: "pipe",
+        stderr: "ignore",
+    });
+    const out = (await new Response(proc.stdout).text()).trim();
+    const code = await proc.exited;
+    if (code !== 0 || !out) return null;
+    return out;
+}
+
+async function detectPhaseBranch(repoRoot: string): Promise<string | null> {
+    if (process.env.PHASE_BRANCH) return process.env.PHASE_BRANCH;
+    try {
+        const md = await fs.readFile(join(repoRoot, "CLAUDE.md"), "utf-8");
+        const m = md.match(/PHASE_BRANCH=([A-Za-z0-9._/-]+)/);
+        return m ? m[1] : null;
+    } catch {
+        return null;
+    }
+}
+
+function generateRunId(): string {
+    const d = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `run-${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}-${pad(d.getUTCHours())}-${pad(d.getUTCMinutes())}`;
+}
+
+function deriveSlug(issue: IssueRef): string {
+    // Naming convention: `man-XX-<short-desc>` (CLAUDE.md feedback). Strip
+    // non-alphanumerics from the title, lower-case, and cap length so the
+    // resulting branch name is git/docker-safe.
+    const titleSlug = issue.title
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .split("-")
+        .slice(0, 6)
+        .join("-");
+    return `${issue.identifier.toLowerCase()}-${titleSlug}`;
+}
+
+function sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function lint(argv: Argv): Promise<number> {
+    const target = argv.positional[0];
+    if (!target) {
+        console.error("error: lint requires an issue id or markdown file path");
+        console.error("usage: mandala-orch lint <task-id-or-path>");
+        return 1;
+    }
+    let body: string;
+    let label: string;
+    if (isIssueId(target)) {
+        try {
+            body = await fetchLinearIssueBody(target);
+        } catch (e) {
+            console.error(`error: ${(e as Error).message}`);
+            return 1;
+        }
+        label = target;
+    } else {
+        try {
+            body = await fs.readFile(target, "utf-8");
+        } catch (e) {
+            console.error(
+                `error: cannot read ${target}: ${(e as Error).message}`,
+            );
+            return 1;
+        }
+        label = target;
+    }
+    const report = await lintIssue(body, { fileExists: fileExistsInRepo });
+    console.log(formatLintReport(report, label));
+    return report.ok ? 0 : 1;
+}
+
+async function validatePhasePlanCmd(argv: Argv): Promise<number> {
+    const path = argv.positional[0];
+    if (!path) {
+        console.error(
+            "error: validate-phase-plan requires a path to a JSON plan file",
+        );
+        console.error("usage: mandala-orch validate-phase-plan <plan-path>");
+        return 1;
+    }
+    let raw: string;
+    try {
+        raw = await fs.readFile(path, "utf-8");
+    } catch (e) {
+        console.error(
+            `error: cannot read ${path}: ${(e as Error).message}`,
+        );
+        return 1;
+    }
+    const fetcher: ((id: string) => Promise<string | null>) | undefined =
+        resolveLinearToken()
+            ? async (id: string) => {
+                try {
+                    return await fetchLinearIssueBody(id);
+                } catch {
+                    return null;
+                }
+            }
+            : undefined;
+    if (!fetcher) {
+        console.error(
+            "warning: LINEAR_API_TOKEN / LINEAR_API_KEY not set; skipping per-task lint and files-to-modify match.",
+        );
+    }
+    const report = await validatePhasePlan(raw, {
+        fetchIssueBody: fetcher,
+        fileExists: fileExistsInRepo,
+    });
+    console.log(formatValidationReport(report, path));
+    return report.ok ? 0 : 1;
+}
+
+/**
+ * `mandala-orch status` — read active-run.json and render a per-task
+ * progress table. Operates by reading on-disk state, not in-memory state,
+ * so it works correctly across orchestrator process restarts mid-run
+ * (operator can `Ctrl-C` the orchestrator, re-run `status`, see where
+ * things landed).
+ */
+async function status(_argv: Argv): Promise<number> {
+    const run = await readActiveRun();
+    if (run === null) {
+        console.log("no active run");
+        return 0;
+    }
+    const counts: Record<string, number> = {};
+    for (const t of run.tasks) {
+        counts[t.status] = (counts[t.status] ?? 0) + 1;
+    }
+    console.log(`run_id:        ${run.run_id}`);
+    console.log(`type:          ${run.type}`);
+    console.log(`phase_branch:  ${run.phase_branch}`);
+    if (run.linear_project_id) {
+        console.log(`project_id:    ${run.linear_project_id}`);
+    }
+    console.log(`status:        ${run.status}`);
+    console.log(`started_at:    ${run.started_at}`);
+    if (run.ended_at) console.log(`ended_at:      ${run.ended_at}`);
+    console.log(`tasks:         ${run.tasks.length}`);
+    for (const [k, v] of Object.entries(counts)) {
+        console.log(`  ${k.padEnd(13)}${v}`);
+    }
+    if (run.tasks.length > 0) {
+        console.log("");
+        console.log(
+            `${"id".padEnd(10)}${"status".padEnd(14)}${"attempts".padEnd(10)}${"PR".padEnd(8)}blocked_by`,
+        );
+        for (const t of run.tasks) {
+            const blockedBy = t.linear_blocked_by.length === 0
+                ? "—"
+                : t.linear_blocked_by.join(",");
+            const pr = t.pr_number === null ? "—" : `#${t.pr_number}`;
+            console.log(
+                `${t.id.padEnd(10)}${t.status.padEnd(14)}${
+                    String(t.attempts).padEnd(10)
+                }${pr.padEnd(8)}${blockedBy}`,
+            );
+        }
+    }
+    return 0;
+}
+
+/**
+ * `mandala-orch halt` — graceful drain. Atomically flips the active-run
+ * status to `halted` so the orchestrator's runLoop stops scheduling new
+ * tasks at the next iteration. The currently-spawned container is NOT
+ * killed; its task finishes naturally. After the in-flight task completes,
+ * runLoop returns and finalizeRun archives the run.
+ *
+ * Failure modes: if no active run exists, the command no-ops successfully.
+ * If the active run is already in a terminal state (complete / halted /
+ * crashed), halt is also a no-op — that's the desired idempotency.
+ */
+async function halt(_argv: Argv): Promise<number> {
+    const run = await readActiveRun();
+    if (run === null) {
+        console.log("no active run to halt");
+        return 0;
+    }
+    if (run.status !== "running") {
+        console.log(`run ${run.run_id} is already in status '${run.status}'`);
+        return 0;
+    }
+    run.status = "halted";
+    await writeActiveRun(run);
+    console.log(
+        `halt requested for run ${run.run_id}. The current task will finish; no new tasks will spawn.`,
+    );
+    return 0;
+}
+
+/**
+ * `mandala-orch kill <task-id>` — terminate one in-flight container and
+ * mark the matching task `needs_human` so the orchestrator's executeTask
+ * loop bails out instead of treating the docker-kill as a transient
+ * retryable failure. Re-uses the same external-detection mechanism as
+ * halt: writes to active-run.json, the running orchestrator picks up the
+ * change after the spawn returns.
+ *
+ * The order of operations matters: write the persisted state FIRST, then
+ * docker kill. If we did it in the other order, the orchestrator would
+ * see the SIGKILL exit, classify as transient, and start the next retry
+ * cycle before our state write landed.
+ */
+async function killTask(argv: Argv): Promise<number> {
+    const taskId = argv.positional[0];
+    if (!taskId) {
+        console.error("error: kill requires a task id");
+        console.error("usage: mandala-orch kill <task-id>");
+        return 1;
+    }
+    const run = await readActiveRun();
+    if (run === null) {
+        console.error("error: no active run");
+        return 1;
+    }
+    const task = run.tasks.find((t) => t.id === taskId);
+    if (!task) {
+        console.error(
+            `error: task ${taskId} not found in active run ${run.run_id}`,
+        );
+        return 1;
+    }
+    if (task.status !== "in_progress") {
+        console.error(
+            `error: task ${taskId} is not in_progress (current status: '${task.status}'); refusing to kill.`,
+        );
+        return 1;
+    }
+    const containerId = task.container_id;
+    task.status = "needs_human";
+    task.last_error = `killed by operator at ${new Date().toISOString()}`;
+    await writeActiveRun(run);
+    if (containerId) {
+        const proc = Bun.spawn(["docker", "kill", containerId], {
+            stdout: "ignore",
+            stderr: "pipe",
+        });
+        const code = await proc.exited;
+        if (code !== 0) {
+            const stderr = await new Response(proc.stderr).text();
+            console.error(
+                `warning: docker kill ${containerId} exited ${code}: ${stderr.trim()}`,
+            );
+        } else {
+            console.log(
+                `killed container ${containerId} for task ${taskId}; marked needs_human.`,
+            );
+        }
+    } else {
+        console.log(
+            `task ${taskId} marked needs_human (no container_id recorded — orchestrator may not have spawned yet).`,
+        );
+    }
+    return 0;
+}
+
+/**
+ * `mandala-orch logs <task-id>` — tail the most-recent log for a task.
+ * Logs live in `~/.mandala-orch/logs/<run-id>/<task-id>-<task-type>-<ts>.log`
+ * (see notifier.ts:logPath). One task can have multiple log files (separate
+ * implement and review containers, plus retries on each); we tail the
+ * lexicographically-latest match across all run directories so a stale
+ * orchestrator process can be inspected without knowing which run-id ran
+ * the task.
+ */
+async function logs(argv: Argv): Promise<number> {
+    const taskId = argv.positional[0];
+    if (!taskId) {
+        console.error("error: logs requires a task id");
+        console.error("usage: mandala-orch logs <task-id>");
+        return 1;
+    }
+    const latest = await findLatestLogFile(taskId);
+    if (latest === null) {
+        console.error(
+            `error: no log file found for ${taskId} under ${DEFAULT_LOGS_ROOT}`,
+        );
+        return 1;
+    }
+    console.log(`# tailing ${latest}`);
+    const proc = Bun.spawn(["tail", "-f", latest], {
+        stdout: "inherit",
+        stderr: "inherit",
+        stdin: "inherit",
+    });
+    return await proc.exited;
+}
+
+async function findLatestLogFile(taskId: string): Promise<string | null> {
+    let runDirs: string[];
+    try {
+        runDirs = await fs.readdir(DEFAULT_LOGS_ROOT);
+    } catch {
+        return null;
+    }
+    let best: { path: string; mtime: number } | null = null;
+    for (const runDir of runDirs) {
+        const dirPath = join(DEFAULT_LOGS_ROOT, runDir);
+        let entries: string[];
+        try {
+            entries = await fs.readdir(dirPath);
+        } catch {
+            continue;
+        }
+        for (const entry of entries) {
+            if (!entry.startsWith(`${taskId}-`)) continue;
+            const fullPath = join(dirPath, entry);
+            try {
+                const stat = await fs.stat(fullPath);
+                const mtime = stat.mtimeMs;
+                if (best === null || mtime > best.mtime) {
+                    best = { path: fullPath, mtime };
+                }
+            } catch {
+                continue;
+            }
+        }
+    }
+    return best?.path ?? null;
+}
+
+const subcommands = {
+    "run-phase": runPhase,
+    "run": runTasks,
+    "lint": lint,
+    "validate-phase-plan": validatePhasePlanCmd,
+    "status": status,
+    "halt": halt,
+    "kill": killTask,
+    "logs": logs,
+} as const;
+
+type SubcommandName = keyof typeof subcommands;
+
+function isSubcommand(name: string | undefined): name is SubcommandName {
+    return name !== undefined && name in subcommands;
+}
+
+async function main(): Promise<number> {
+    const argv = parseArgv(process.argv.slice(2));
+    if (argv.flags.has("--help") || argv.flags.has("-h")) {
+        console.log(HELP);
+        return 0;
+    }
+    if (!argv.subcommand) {
+        console.error(HELP);
+        return 1;
+    }
+    if (!isSubcommand(argv.subcommand)) {
+        console.error(`error: unknown subcommand '${argv.subcommand}'`);
+        console.error(HELP);
+        return 1;
+    }
+    return subcommands[argv.subcommand](argv);
+}
+
+const exitCode = await main();
+process.exit(exitCode);

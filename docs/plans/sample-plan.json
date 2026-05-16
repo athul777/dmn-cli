@@ -1,0 +1,23 @@
+{
+    "phase": "Sample Phase",
+    "phase_branch": "sample-phase-branch",
+    "autonomous": true,
+    "tasks": [
+        {
+            "id": "MAN-901",
+            "slug": "man-901-foundation",
+            "linear_blocked_by": [],
+            "files_to_modify": [
+                "mandala-orch/src/cli.ts"
+            ]
+        },
+        {
+            "id": "MAN-902",
+            "slug": "man-902-feature",
+            "linear_blocked_by": ["MAN-901"],
+            "files_to_modify": [
+                "mandala-orch/src/state.ts"
+            ]
+        }
+    ]
+}
