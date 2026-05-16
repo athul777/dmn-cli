@@ -10,7 +10,7 @@ import {
     type ActiveRun,
 } from "./state.ts";
 
-const TEST_BASE = join(tmpdir(), `mandala-orch-state-test-${process.pid}`);
+const TEST_BASE = join(tmpdir(), `dmn-state-test-${process.pid}`);
 const dirs = makeStateDirs(TEST_BASE);
 
 afterEach(async () => {
@@ -27,8 +27,8 @@ const sampleRun = (overrides: Partial<ActiveRun> = {}): ActiveRun => ({
     status: "running",
     tasks: [
         {
-            id: "MAN-232",
-            slug: "man-232-mandala-orch-foundation",
+            id: "POR-232",
+            slug: "por-232-dmn-foundation",
             status: "queued",
             linear_blocked_by: [],
             files_to_modify: [

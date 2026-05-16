@@ -1,0 +1,196 @@
+// Typed dmn configuration loaded from `dmn.config.ts` at the consumer's
+// repo root. The orchestrator reads this once at CLI startup and exposes
+// the resolved object through `getConfig()` for downstream modules.
+//
+// Historical note: the equivalent constants used to be hardcoded in the
+// mandala-orch source tree under `MANDALA_*` / `.mandala-orch/` / similar.
+// POR-163 generalised them so any Linear project (Plexx, Mandala, etc.)
+// can ship its own dmn.config.ts without forking the orchestrator.
+
+import { promises as fs } from "node:fs";
+import { resolve } from "node:path";
+
+export type DevServerConfig = {
+    /** Health-check URL the runner waits on before exercising the app. */
+    url: string;
+    /** Shell command the runner entrypoint runs to start the server. */
+    startCmd: string;
+    /**
+     * Host port to publish. When omitted, the orchestrator derives the
+     * port from `url` so the simple case (`http://localhost:5173/`) needs
+     * no duplication.
+     */
+    port?: number;
+};
+
+export type BaseBranchConfig =
+    | { source: "literal"; value: string }
+    | { source: "claude-md-phase-branch" };
+
+export type BrowserVerificationConfig = {
+    enabled: boolean;
+    triggerGlobs: string[];
+};
+
+export type DmnConfig = {
+    /** Stable slug used in the per-project state dir (~/.dmn/<projectName>/). */
+    projectName: string;
+    /** Linear team key, e.g. "POR", "MAN", "PLX". */
+    linearTeamKey: string;
+    /** Docker image tag the runner is built as for this project. */
+    runnerImage: string;
+    /** Namespace for orchestrator labels — yields "<prefix>/in-phase-run" etc. */
+    labelPrefix: string;
+
+    baseBranch: BaseBranchConfig;
+
+    /** Commit-message format. `{{ID}}` placeholder is the Linear identifier. */
+    commitFormat: string;
+    /** PR-title format. `{{ID}}` placeholder is the Linear identifier. */
+    prTitleFormat: string;
+    /** Prefix prepended to PR bodies, e.g. "Closes {{ID}}". May be empty. */
+    prBodyPrefix: string;
+
+    testCmd: string;
+    lintCmd: string;
+
+    devServers: DevServerConfig[];
+
+    browserVerification?: BrowserVerificationConfig;
+
+    /** Controls `dmn init` behaviour (consumed by a later issue). */
+    template: "render" | "opt-out";
+    /** Status filename written by the runner. Default `.dmn-status.json`. */
+    statusFile?: string;
+    /** Review verdict filename. Default `.dmn-review-verdict`. */
+    verdictFile?: string;
+};
+
+let _loaded: DmnConfig | null = null;
+
+/**
+ * Dynamically import `dmn.config.ts` from `cwd`, validate it, and cache
+ * the result. Subsequent `getConfig()` calls return the cached object.
+ *
+ * Throws a user-friendly error pointing at the example template when the
+ * file is missing, malformed, or missing a required field.
+ */
+export async function loadConfig(
+    cwd: string = process.cwd(),
+): Promise<DmnConfig> {
+    const configPath = resolve(cwd, "dmn.config.ts");
+    try {
+        await fs.access(configPath);
+    } catch {
+        throw new Error(
+            `dmn.config.ts not found at ${configPath}. ` +
+                `Copy templates/dmn.config.example.ts to your repo root and customise it.`,
+        );
+    }
+    // Bun supports `.ts` modules natively, so a dynamic import works without
+    // a transpile step. `?t=` busts Bun's module cache so repeated calls in
+    // tests (with different file contents at the same path) see fresh code.
+    const mod = await import(`${configPath}?t=${Date.now()}`) as {
+        default?: unknown;
+    };
+    if (!mod.default || typeof mod.default !== "object") {
+        throw new Error(
+            `dmn.config.ts at ${configPath} must export a default DmnConfig object.`,
+        );
+    }
+    const validated = validateConfig(
+        mod.default as Record<string, unknown>,
+        configPath,
+    );
+    _loaded = validated;
+    return validated;
+}
+
+/**
+ * Return the singleton config. Throws when `loadConfig()` has not run yet
+ * — surfaces missing initialisation as a loud error instead of silently
+ * defaulting to mandala-orch literals.
+ */
+export function getConfig(): DmnConfig {
+    if (_loaded === null) {
+        throw new Error(
+            "dmn config has not been loaded; call loadConfig() before getConfig().",
+        );
+    }
+    return _loaded;
+}
+
+/**
+ * Test helper. Allows test files to inject a known config (or clear the
+ * singleton) without forcing every consumer to thread an explicit config
+ * parameter through their call site.
+ */
+export function _setConfigForTests(next: DmnConfig | null): void {
+    _loaded = next;
+}
+
+function validateConfig(
+    raw: Record<string, unknown>,
+    configPath: string,
+): DmnConfig {
+    const requiredStringFields: Array<keyof DmnConfig> = [
+        "projectName",
+        "linearTeamKey",
+        "runnerImage",
+        "labelPrefix",
+        "commitFormat",
+        "prTitleFormat",
+        "prBodyPrefix",
+        "testCmd",
+        "lintCmd",
+        "template",
+    ];
+    for (const key of requiredStringFields) {
+        const v = raw[key];
+        if (typeof v !== "string") {
+            throw new Error(
+                `dmn.config.ts at ${configPath}: required field '${key}' must be a string (got ${typeOf(v)}).`,
+            );
+        }
+    }
+    if (raw.template !== "render" && raw.template !== "opt-out") {
+        throw new Error(
+            `dmn.config.ts at ${configPath}: template must be 'render' or 'opt-out' (got ${JSON.stringify(raw.template)}).`,
+        );
+    }
+    if (!Array.isArray(raw.devServers)) {
+        throw new Error(
+            `dmn.config.ts at ${configPath}: required field 'devServers' must be an array.`,
+        );
+    }
+    const baseBranch = raw.baseBranch as
+        | { source?: string; value?: string }
+        | undefined;
+    if (!baseBranch || typeof baseBranch !== "object") {
+        throw new Error(
+            `dmn.config.ts at ${configPath}: required field 'baseBranch' must be an object.`,
+        );
+    }
+    if (
+        baseBranch.source !== "literal" &&
+        baseBranch.source !== "claude-md-phase-branch"
+    ) {
+        throw new Error(
+            `dmn.config.ts at ${configPath}: baseBranch.source must be 'literal' or 'claude-md-phase-branch' (got ${JSON.stringify(baseBranch.source)}).`,
+        );
+    }
+    if (baseBranch.source === "literal") {
+        if (typeof baseBranch.value !== "string" || baseBranch.value.length === 0) {
+            throw new Error(
+                `dmn.config.ts at ${configPath}: baseBranch.value must be a non-empty string when baseBranch.source is 'literal'.`,
+            );
+        }
+    }
+    return raw as unknown as DmnConfig;
+}
+
+function typeOf(v: unknown): string {
+    if (v === null) return "null";
+    if (Array.isArray(v)) return "array";
+    return typeof v;
+}

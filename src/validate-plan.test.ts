@@ -26,7 +26,7 @@ Small.
 ## Agent Context
 
 ### Key Files to Read First
-- \`mandala-orch/src/cli.ts\` — context
+- \`dmn/src/cli.ts\` — context
 
 ### Files to Modify
 ${modifyPaths.map((p) => `- \`${p}\` — change`).join("\n")}
@@ -47,15 +47,15 @@ const acyclicPlan: PhasePlan = {
     autonomous: true,
     tasks: [
         {
-            id: "MAN-100",
-            slug: "man-100-a",
+            id: "POR-100",
+            slug: "por-100-a",
             linear_blocked_by: [],
             files_to_modify: ["a.ts"],
         },
         {
-            id: "MAN-101",
-            slug: "man-101-b",
-            linear_blocked_by: ["MAN-100"],
+            id: "POR-101",
+            slug: "por-101-b",
+            linear_blocked_by: ["POR-100"],
             files_to_modify: ["b.ts"],
         },
     ],
@@ -66,18 +66,18 @@ const cyclicPlan: PhasePlan = {
     phase_branch: "cyclic-phase",
     tasks: [
         {
-            id: "MAN-200",
-            linear_blocked_by: ["MAN-201"],
+            id: "POR-200",
+            linear_blocked_by: ["POR-201"],
             files_to_modify: ["a.ts"],
         },
         {
-            id: "MAN-201",
-            linear_blocked_by: ["MAN-202"],
+            id: "POR-201",
+            linear_blocked_by: ["POR-202"],
             files_to_modify: ["b.ts"],
         },
         {
-            id: "MAN-202",
-            linear_blocked_by: ["MAN-200"],
+            id: "POR-202",
+            linear_blocked_by: ["POR-200"],
             files_to_modify: ["c.ts"],
         },
     ],
@@ -148,12 +148,12 @@ describe("validatePhasePlan — structural", () => {
                 phase_branch: "p",
                 tasks: [
                     {
-                        id: "MAN-1",
+                        id: "POR-1",
                         linear_blocked_by: [],
                         files_to_modify: ["a"],
                     },
                     {
-                        id: "MAN-1",
+                        id: "POR-1",
                         linear_blocked_by: [],
                         files_to_modify: ["b"],
                     },
@@ -179,9 +179,9 @@ describe("validatePhasePlan — cycle detection", () => {
         expect(r.ok).toBe(false);
         const cycleFinding = r.findings.find((f) => f.rule === "plan-cycle");
         expect(cycleFinding).toBeDefined();
-        expect(cycleFinding!.message).toContain("MAN-200");
-        expect(cycleFinding!.message).toContain("MAN-201");
-        expect(cycleFinding!.message).toContain("MAN-202");
+        expect(cycleFinding!.message).toContain("POR-200");
+        expect(cycleFinding!.message).toContain("POR-201");
+        expect(cycleFinding!.message).toContain("POR-202");
         expect(cycleFinding!.message).toContain("→");
     });
 
@@ -191,8 +191,8 @@ describe("validatePhasePlan — cycle detection", () => {
             phase_branch: "p",
             tasks: [
                 {
-                    id: "MAN-300",
-                    linear_blocked_by: ["MAN-999"],
+                    id: "POR-300",
+                    linear_blocked_by: ["POR-999"],
                     files_to_modify: ["a"],
                 },
             ],
@@ -205,13 +205,13 @@ describe("validatePhasePlan — cycle detection", () => {
 describe("validatePhasePlan — issue lint and files-to-modify match", () => {
     test("rejects a plan referencing a Linear issue that fails lint", async () => {
         const fetchIssueBody = async (id: string): Promise<string | null> => {
-            if (id === "MAN-100") {
+            if (id === "POR-100") {
                 return COMPLIANT_BODY(["a.ts"]).replace(
                     "- [ ] X.",
                     "Some prose AC.",
                 );
             }
-            if (id === "MAN-101") return COMPLIANT_BODY(["b.ts"]);
+            if (id === "POR-101") return COMPLIANT_BODY(["b.ts"]);
             return null;
         };
         const r = await validatePhasePlan(JSON.stringify(acyclicPlan), {
@@ -223,15 +223,15 @@ describe("validatePhasePlan — issue lint and files-to-modify match", () => {
             r.findings.some(
                 (f) =>
                     f.rule.startsWith("task-lint:") &&
-                    f.message.includes("MAN-100"),
+                    f.message.includes("POR-100"),
             ),
         ).toBe(true);
     });
 
     test("rejects a plan whose files_to_modify diverges from the issue body", async () => {
         const fetchIssueBody = async (id: string): Promise<string | null> => {
-            if (id === "MAN-100") return COMPLIANT_BODY(["a.ts", "extra.ts"]);
-            if (id === "MAN-101") return COMPLIANT_BODY(["b.ts"]);
+            if (id === "POR-100") return COMPLIANT_BODY(["a.ts", "extra.ts"]);
+            if (id === "POR-101") return COMPLIANT_BODY(["b.ts"]);
             return null;
         };
         const r = await validatePhasePlan(JSON.stringify(acyclicPlan), {
@@ -241,7 +241,7 @@ describe("validatePhasePlan — issue lint and files-to-modify match", () => {
         expect(r.ok).toBe(false);
         const mismatch = r.findings.find((f) => f.rule === "files-mismatch");
         expect(mismatch).toBeDefined();
-        expect(mismatch!.message).toContain("MAN-100");
+        expect(mismatch!.message).toContain("POR-100");
         expect(mismatch!.message).toContain("extra.ts");
     });
 
@@ -257,8 +257,8 @@ describe("validatePhasePlan — issue lint and files-to-modify match", () => {
 
     test("compliant plan + compliant issues + matching files passes end-to-end", async () => {
         const fetchIssueBody = async (id: string): Promise<string | null> => {
-            if (id === "MAN-100") return COMPLIANT_BODY(["a.ts"]);
-            if (id === "MAN-101") return COMPLIANT_BODY(["b.ts"]);
+            if (id === "POR-100") return COMPLIANT_BODY(["a.ts"]);
+            if (id === "POR-101") return COMPLIANT_BODY(["b.ts"]);
             return null;
         };
         const r = await validatePhasePlan(JSON.stringify(acyclicPlan), {

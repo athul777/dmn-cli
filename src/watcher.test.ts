@@ -10,7 +10,7 @@ import {
     type StatusFile,
 } from "./watcher.ts";
 
-const TEST_BASE = join(tmpdir(), `mandala-orch-watcher-test-${process.pid}`);
+const TEST_BASE = join(tmpdir(), `dmn-watcher-test-${process.pid}`);
 
 afterEach(async () => {
     await fs.rm(TEST_BASE, { recursive: true, force: true });
@@ -18,14 +18,14 @@ afterEach(async () => {
 
 async function writeStatusFixture(payload: StatusFile): Promise<string> {
     await fs.mkdir(TEST_BASE, { recursive: true });
-    const path = join(TEST_BASE, ".mandala-status.json");
+    const path = join(TEST_BASE, ".dmn-status.json");
     await fs.writeFile(path, JSON.stringify(payload));
     return TEST_BASE;
 }
 
 const okStatus: StatusFile = {
     task_type: "implement",
-    linear_id: "MAN-233",
+    linear_id: "POR-233",
     pr_number: "",
     result: "ok",
     error: "",
@@ -191,7 +191,7 @@ describe("discoverPrNumber", () => {
     test("returns the PR number when branch probe succeeds", async () => {
         // gh api + --jq outputs the scalar "42", not raw JSON array
         const fakeSpawn = async () => ({ exitCode: 0, stdout: "42\n" });
-        const n = await discoverPrNumber("man-233-foo", "/repo", {
+        const n = await discoverPrNumber("por-233-foo", "/repo", {
             spawn: fakeSpawn,
         });
         expect(n).toBe(42);
@@ -200,7 +200,7 @@ describe("discoverPrNumber", () => {
     test("returns null when branch probe returns empty and no linearId", async () => {
         // jq .[0].number on an empty array outputs "null"
         const fakeSpawn = async () => ({ exitCode: 0, stdout: "null\n" });
-        const n = await discoverPrNumber("man-233-foo", "/repo", {
+        const n = await discoverPrNumber("por-233-foo", "/repo", {
             spawn: fakeSpawn,
         });
         expect(n).toBeNull();
@@ -208,7 +208,7 @@ describe("discoverPrNumber", () => {
 
     test("returns null when branch probe exits non-zero and no linearId fallback", async () => {
         const fakeSpawn = async () => ({ exitCode: 1, stdout: "" });
-        const n = await discoverPrNumber("man-233-foo", "/repo", {
+        const n = await discoverPrNumber("por-233-foo", "/repo", {
             spawn: fakeSpawn,
         });
         expect(n).toBeNull();
@@ -220,11 +220,11 @@ describe("discoverPrNumber", () => {
             captured.push(cmd);
             return { exitCode: 0, stdout: "7\n" };
         };
-        await discoverPrNumber("man-233-foo", "/repo", { spawn: fakeSpawn });
+        await discoverPrNumber("por-233-foo", "/repo", { spawn: fakeSpawn });
         expect(captured).toHaveLength(1);
         expect(captured[0]).toEqual([
             "gh", "api",
-            "repos/{owner}/{repo}/pulls?head={owner}:man-233-foo&state=open",
+            "repos/{owner}/{repo}/pulls?head={owner}:por-233-foo&state=open",
             "--jq", ".[0].number",
         ]);
     });
@@ -240,8 +240,8 @@ describe("discoverPrNumber", () => {
                 ? { exitCode: 0, stdout: "null\n" }
                 : { exitCode: 0, stdout: '[{"number":181}]' };
         };
-        const n = await discoverPrNumber("man-250-foo", "/repo", {
-            linearId: "MAN-250",
+        const n = await discoverPrNumber("por-250-foo", "/repo", {
+            linearId: "POR-250",
             spawn: fakeSpawn,
         });
         expect(n).toBe(181);
@@ -249,7 +249,7 @@ describe("discoverPrNumber", () => {
         expect(captured[1]).toEqual([
             "gh", "pr", "list",
             "--state", "open",
-            "--search", "MAN-250",
+            "--search", "POR-250",
             "--json", "number",
             "--limit", "1",
         ]);
@@ -261,8 +261,8 @@ describe("discoverPrNumber", () => {
             captured.push(cmd);
             return { exitCode: 0, stdout: "42\n" };
         };
-        await discoverPrNumber("man-233-foo", "/repo", {
-            linearId: "MAN-233",
+        await discoverPrNumber("por-233-foo", "/repo", {
+            linearId: "POR-233",
             spawn: fakeSpawn,
         });
         // Branch probe returned a result — no second call needed.
@@ -278,8 +278,8 @@ describe("discoverPrNumber", () => {
                 ? { exitCode: 0, stdout: "null\n" }
                 : { exitCode: 0, stdout: "[]" };
         };
-        const n = await discoverPrNumber("man-233-foo", "/repo", {
-            linearId: "MAN-233",
+        const n = await discoverPrNumber("por-233-foo", "/repo", {
+            linearId: "POR-233",
             spawn: fakeSpawn,
         });
         expect(n).toBeNull();
