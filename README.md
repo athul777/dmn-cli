@@ -10,7 +10,7 @@ Work tracker: [Linear — dmn project](https://linear.app/labyrinthlabs/project/
 
 **v0.1 — shipped 2026-05-16.** First green smoke run against the [Plexx](https://github.com/athul777/plexx) repo. The orchestrator boots from a typed config, renders consumer slash-command templates with `dmn init`, and tracks per-project state under `~/.dmn/<projectName>/` so multiple consumers can coexist without colliding on the active-run lock file.
 
-See [docs/smoke-tests.md](docs/smoke-tests.md) for the four manual smoke tests that gate every release, and [docs/follow-ups.md](docs/follow-ups.md) for the v0.1-discovered backlog.
+See [docs/operating.md](docs/operating.md) for the full operator guide (prerequisites, every CLI command, monitoring, halt/kill, failure recovery, state layout, and a first-Plexx-run walkthrough), [docs/smoke-tests.md](docs/smoke-tests.md) for the four manual smoke tests that gate every release, and [docs/follow-ups.md](docs/follow-ups.md) for the v0.1-discovered backlog.
 
 ## Consumers
 
