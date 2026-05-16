@@ -1,0 +1,25 @@
+# Example per-project runner Dockerfile. Copy this into your repo (e.g.
+# `.dmn-runner/Dockerfile`) and add only the tooling your project needs on
+# top of the universal layer.
+#
+# Build:  docker build -t <project>-runner .dmn-runner/
+# Run:    handled by the dmn orchestrator; see dmn.config.ts → runnerImage.
+
+FROM dmn-runner-base
+
+# Switch to root just for the install layer; the base image's USER directive
+# resets to `dmn` for runtime.
+USER root
+
+# Add only what your project actually needs at runtime. Examples:
+#   RUN apt-get update && apt-get install -y --no-install-recommends \
+#         python3 \
+#         terraform \
+#         google-cloud-cli \
+#     && rm -rf /var/lib/apt/lists/*
+
+USER dmn
+WORKDIR /workspace
+
+# The base image's CMD (/usr/local/bin/entrypoint.sh) is inherited; do not
+# override unless you have a project-specific reason to replace the dispatcher.

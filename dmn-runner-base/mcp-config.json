@@ -1,0 +1,12 @@
+{
+    "mcpServers": {
+        "playwright": {
+            "command": "npx",
+            "args": ["-y", "@playwright/mcp@latest", "--headless"]
+        },
+        "linear-server": {
+            "type": "http",
+            "url": "https://mcp.linear.app/mcp"
+        }
+    }
+}
