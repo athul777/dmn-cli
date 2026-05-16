@@ -1,6 +1,6 @@
-// Container-exit watcher: reads `.mandala-status.json` from the worktree
-// (where the entrypoint wrote it on every exit path) and classifies the
-// outcome into one of three buckets:
+// Container-exit watcher: reads the runner's status file from the
+// worktree (where the entrypoint wrote it on every exit path) and
+// classifies the outcome into one of three buckets:
 //
 //   ok        — claude exited 0; result == "ok"
 //   transient — recoverable failure (OOM kill, crashed entrypoint, 5xx,
@@ -9,11 +9,16 @@
 //   failed    — persistent failure (test failure, logic error); counts
 //               as one strike toward the 3-strike escalation
 //
-// The status JSON shape is defined by `.mandala-runner/entrypoint.sh` —
-// keep this parser in sync.
+// Default filenames are `.dmn-status.json` and `.dmn-review-verdict`;
+// projects can override via `statusFile` / `verdictFile` in
+// dmn.config.ts. The status JSON shape is defined by the runner
+// entrypoint (see dmn-runner-base) — keep this parser in sync.
 
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
+
+export const DEFAULT_STATUS_FILE = ".dmn-status.json";
+export const DEFAULT_VERDICT_FILE = ".dmn-review-verdict";
 
 export type StatusFile = {
     task_type: "implement" | "review" | "";
@@ -54,8 +59,9 @@ const SIGNAL_EXIT_CODES = new Set([137, 139, 143]);
 
 export async function readStatus(
     worktreeDir: string,
+    filename: string = DEFAULT_STATUS_FILE,
 ): Promise<StatusFile | null> {
-    const path = join(worktreeDir, ".mandala-status.json");
+    const path = join(worktreeDir, filename);
     try {
         const raw = await fs.readFile(path, "utf-8");
         return JSON.parse(raw) as StatusFile;
@@ -71,8 +77,9 @@ export async function readStatus(
  */
 export async function readReviewVerdict(
     worktreeDir: string,
+    filename: string = DEFAULT_VERDICT_FILE,
 ): Promise<"approved" | "changes_needed" | null> {
-    const path = join(worktreeDir, ".mandala-review-verdict");
+    const path = join(worktreeDir, filename);
     try {
         const raw = (await fs.readFile(path, "utf-8")).trim();
         if (raw === "approved" || raw === "changes_needed") return raw;
@@ -143,7 +150,7 @@ export async function discoverPrNumber(
     branch: string,
     repoRoot: string,
     opts: {
-        /** Linear issue ID (e.g. "MAN-250") — enables title-search fallback. */
+        /** Linear issue ID (e.g. "POR-250") — enables title-search fallback. */
         linearId?: string;
         spawn?: (
             cmd: string[],

@@ -1,0 +1,83 @@
+// Annotated template for a project's dmn.config.ts. Copy this file to
+// your repo root as `dmn.config.ts` and edit the fields. Every consumer
+// of dmn (Plexx, Mandala, future projects) needs one of these.
+
+import type { DmnConfig } from "../src/config.ts";
+
+const config: DmnConfig = {
+    // Stable slug used in the per-project state directory
+    // (~/.dmn/<projectName>/). Pick something filesystem-safe; whatever
+    // you choose namespaces this project's active-run.json and runs/
+    // history away from every other dmn consumer on the same host.
+    projectName: "example",
+
+    // Linear team key — the prefix on issue identifiers (e.g. "POR-163",
+    // "PLX-42"). The orchestrator uses this to format commit messages and
+    // validate which issues belong to this project.
+    linearTeamKey: "EX",
+
+    // Docker image tag the runner container is built as for this
+    // project. Built by `dmn-runner-base` (POR-164) + your project's
+    // overlay; the orchestrator passes this name to `docker run`.
+    runnerImage: "example-runner",
+
+    // Namespace for orchestrator-managed Linear labels. Yields
+    // "<prefix>/in-phase-run", "<prefix>/needs-human", "<prefix>/halt",
+    // "<prefix>/auto-discovered-bug" — one label per orchestrator
+    // lifecycle state.
+    labelPrefix: "example",
+
+    // How dmn decides the base branch for new worktrees.
+    //   - { source: "literal", value: "main" }
+    //       Always branch off the named branch. Simplest mode; fits
+    //       projects that ship trunk-based to one long-lived line.
+    //   - { source: "claude-md-phase-branch" }
+    //       Read PHASE_BRANCH=… from CLAUDE.md at repo root (the legacy
+    //       mandala-orch convention). Useful when the project organises
+    //       work into phase branches rather than direct-to-main.
+    baseBranch: { source: "literal", value: "main" },
+
+    // Format strings the runner uses inside the container. `{{ID}}` is
+    // replaced with the Linear identifier (e.g. "EX-42") at commit time.
+    commitFormat: "<type>: {{ID}} <description>",
+    prTitleFormat: "{{ID}}: <title>",
+    prBodyPrefix: "Closes {{ID}}",
+
+    // Project-local commands the runner invokes inside the worktree.
+    testCmd: "bun test",
+    lintCmd: "bun run check",
+
+    // Dev servers the runner starts before the implement step exercises
+    // the app. Empty means no dev server is needed. The orchestrator
+    // publishes each declared port back to the host so browser-based
+    // verification flows can hit the running app.
+    devServers: [
+        // {
+        //     url: "http://localhost:5173/",
+        //     startCmd: "bun run dev",
+        //     port: 5173,
+        // },
+    ],
+
+    // Optional browser-based verification gating. When enabled, the
+    // implement step takes a screenshot before reporting success — used
+    // on UI-touching tasks to catch visual regressions.
+    browserVerification: {
+        enabled: false,
+        triggerGlobs: ["**/*.tsx", "**/*.css"],
+    },
+
+    // Controls how `dmn init` materialises this template into a new
+    // consumer repo. "render" rewrites placeholders with project-specific
+    // values; "opt-out" leaves the template untouched so the operator
+    // can hand-edit. Wired up by a later issue.
+    template: "render",
+
+    // Optional overrides. Default filenames are `.dmn-status.json` and
+    // `.dmn-review-verdict` — change only if they clash with files your
+    // project already uses at the worktree root.
+    // statusFile: ".dmn-status.json",
+    // verdictFile: ".dmn-review-verdict",
+};
+
+export default config;

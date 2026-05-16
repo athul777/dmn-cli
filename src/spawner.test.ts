@@ -9,16 +9,19 @@ import {
 } from "./spawner.ts";
 
 const baseImplementArgs: DockerSpawnArgs = {
-    image: "mandala-runner",
+    image: "dmn-runner",
     taskType: "implement",
-    linearId: "MAN-233",
+    linearId: "POR-233",
     ghToken: "gh_xxx",
     claudeDir: "/Users/athul/.claude",
     bunCacheDir: "/Users/athul/.bun/install/cache",
-    worktreeDir: "/repo/.worktrees/man-233-pipeline",
+    worktreeDir: "/repo/.worktrees/por-233-pipeline",
     repoRoot: "/repo",
-    containerName: "mandala-MAN-233-implement",
+    containerName: "dmn-POR-233-implement",
+    devServers: [],
     publishDevPort: true,
+    statusFile: ".dmn-status.json",
+    verdictFile: ".dmn-review-verdict",
 };
 
 describe("buildDockerRunArgs — implement task", () => {
@@ -35,21 +38,21 @@ describe("buildDockerRunArgs — implement task", () => {
             `/Users/athul/.claude.json:/tmp/claude-host-config.json:ro`,
         );
         expect(cmd).not.toContain(
-            `${baseImplementArgs.claudeDir}:/home/mandala/.claude:ro`,
+            `${baseImplementArgs.claudeDir}:/home/dmn/.claude:ro`,
         );
         expect(cmd).toContain(
-            `${baseImplementArgs.bunCacheDir}:/home/mandala/.bun/install/cache`,
+            `${baseImplementArgs.bunCacheDir}:/home/dmn/.bun/install/cache`,
         );
     });
 
-    test("publishes 5173:5173 when publishDevPort is true", () => {
+    test("publishes 5173:5173 when publishDevPort is true and devServers is empty", () => {
         const cmd = buildDockerRunArgs(baseImplementArgs);
         const portIdx = cmd.indexOf("-p");
         expect(portIdx).toBeGreaterThanOrEqual(0);
         expect(cmd[portIdx + 1]).toBe("5173:5173");
     });
 
-    test("does NOT publish 5173 when publishDevPort is false", () => {
+    test("does NOT publish 5173 when publishDevPort is false and devServers is empty", () => {
         const cmd = buildDockerRunArgs({
             ...baseImplementArgs,
             publishDevPort: false,
@@ -58,11 +61,58 @@ describe("buildDockerRunArgs — implement task", () => {
         expect(cmd).not.toContain("5173:5173");
     });
 
-    test("sets MANDALA_TASK_TYPE, LINEAR_ID, GH_TOKEN env vars", () => {
+    test("sets DMN_TASK_TYPE, LINEAR_ID, GH_TOKEN env vars", () => {
         const cmd = buildDockerRunArgs(baseImplementArgs);
-        expect(cmd).toContain("MANDALA_TASK_TYPE=implement");
-        expect(cmd).toContain("LINEAR_ID=MAN-233");
+        expect(cmd).toContain("DMN_TASK_TYPE=implement");
+        expect(cmd).toContain("LINEAR_ID=POR-233");
         expect(cmd).toContain("GH_TOKEN=gh_xxx");
+    });
+
+    test("forwards DMN_STATUS_FILE and DMN_VERDICT_FILE env vars from config", () => {
+        const cmd = buildDockerRunArgs(baseImplementArgs);
+        expect(cmd).toContain("DMN_STATUS_FILE=.dmn-status.json");
+        expect(cmd).toContain("DMN_VERDICT_FILE=.dmn-review-verdict");
+    });
+
+    test("forwards DMN_DEV_SERVERS_JSON as serialized JSON", () => {
+        const devServers = [
+            { url: "http://localhost:5173/", startCmd: "bun run dev", port: 5173 },
+        ];
+        const cmd = buildDockerRunArgs({
+            ...baseImplementArgs,
+            devServers,
+        });
+        expect(cmd).toContain(`DMN_DEV_SERVERS_JSON=${JSON.stringify(devServers)}`);
+    });
+
+    test("publishes one port per devServer when taskType=implement (devServers wins over publishDevPort)", () => {
+        const cmd = buildDockerRunArgs({
+            ...baseImplementArgs,
+            publishDevPort: false,
+            devServers: [
+                { url: "http://localhost:5173/", startCmd: "bun run dev", port: 5173 },
+                { url: "http://localhost:3001/", startCmd: "bun run api", port: 3001 },
+            ],
+        });
+        const portFlagPositions: number[] = [];
+        for (let i = 0; i < cmd.length; i++) {
+            if (cmd[i] === "-p") portFlagPositions.push(i);
+        }
+        expect(portFlagPositions).toHaveLength(2);
+        expect(cmd[portFlagPositions[0] + 1]).toBe("5173:5173");
+        expect(cmd[portFlagPositions[1] + 1]).toBe("3001:3001");
+    });
+
+    test("derives port from devServer URL when port is omitted", () => {
+        const cmd = buildDockerRunArgs({
+            ...baseImplementArgs,
+            publishDevPort: false,
+            devServers: [
+                { url: "http://localhost:8080/", startCmd: "bun run dev" },
+            ],
+        });
+        expect(cmd).toContain("-p");
+        expect(cmd).toContain("8080:8080");
     });
 
     test("forwards CLAUDE_CODE_OAUTH_TOKEN when set", () => {
@@ -86,12 +136,12 @@ describe("buildDockerRunArgs — implement task", () => {
         expect(cmd).toContain("--rm");
         const nameIdx = cmd.indexOf("--name");
         expect(nameIdx).toBeGreaterThanOrEqual(0);
-        expect(cmd[nameIdx + 1]).toBe("mandala-MAN-233-implement");
+        expect(cmd[nameIdx + 1]).toBe("dmn-POR-233-implement");
     });
 
     test("image is the last positional arg", () => {
         const cmd = buildDockerRunArgs(baseImplementArgs);
-        expect(cmd[cmd.length - 1]).toBe("mandala-runner");
+        expect(cmd[cmd.length - 1]).toBe("dmn-runner");
     });
 
     test("starts with `docker run`", () => {
@@ -116,19 +166,29 @@ describe("buildDockerRunArgs — review task", () => {
         taskType: "review",
         linearId: undefined,
         prNumber: 42,
-        containerName: "mandala-MAN-233-review",
+        containerName: "dmn-POR-233-review",
         publishDevPort: false,
     };
 
-    test("sets PR_NUMBER and MANDALA_TASK_TYPE=review", () => {
+    test("sets PR_NUMBER and DMN_TASK_TYPE=review", () => {
         const cmd = buildDockerRunArgs(baseReviewArgs);
-        expect(cmd).toContain("MANDALA_TASK_TYPE=review");
+        expect(cmd).toContain("DMN_TASK_TYPE=review");
         expect(cmd).toContain("PR_NUMBER=42");
     });
 
     test("does not set LINEAR_ID for review", () => {
         const cmd = buildDockerRunArgs(baseReviewArgs);
         expect(cmd.some((s) => s.startsWith("LINEAR_ID="))).toBe(false);
+    });
+
+    test("does not publish dev-server ports for review tasks even when devServers is non-empty", () => {
+        const cmd = buildDockerRunArgs({
+            ...baseReviewArgs,
+            devServers: [
+                { url: "http://localhost:5173/", startCmd: "bun run dev", port: 5173 },
+            ],
+        });
+        expect(cmd).not.toContain("-p");
     });
 
     test("throws when review task is missing prNumber", () => {
@@ -145,16 +205,16 @@ describe("buildGitWorktreeAddArgs", () => {
     test("composes `git worktree add .worktrees/<slug> -B <slug> origin/<phase>`", () => {
         const cmd = buildGitWorktreeAddArgs({
             repoRoot: "/repo",
-            slug: "man-233-pipeline",
+            slug: "por-233-pipeline",
             phaseBranch: "autonomous-agent-workflow",
         });
         expect(cmd).toEqual([
             "git",
             "worktree",
             "add",
-            ".worktrees/man-233-pipeline",
+            ".worktrees/por-233-pipeline",
             "-B",
-            "man-233-pipeline",
+            "por-233-pipeline",
             "origin/autonomous-agent-workflow",
         ]);
     });
@@ -166,7 +226,7 @@ describe("buildGitWorktreeAddArgs", () => {
         // path is unreachable. -B resets the existing branch in place.
         const cmd = buildGitWorktreeAddArgs({
             repoRoot: "/repo",
-            slug: "man-233-pipeline",
+            slug: "por-233-pipeline",
             phaseBranch: "autonomous-agent-workflow",
         });
         expect(cmd).toContain("-B");
@@ -176,12 +236,12 @@ describe("buildGitWorktreeAddArgs", () => {
 
 describe("buildGitWorktreeRemoveArgs", () => {
     test("composes `git worktree remove --force`", () => {
-        const cmd = buildGitWorktreeRemoveArgs("man-233-pipeline");
+        const cmd = buildGitWorktreeRemoveArgs("por-233-pipeline");
         expect(cmd).toEqual([
             "git",
             "worktree",
             "remove",
-            ".worktrees/man-233-pipeline",
+            ".worktrees/por-233-pipeline",
             "--force",
         ]);
     });
@@ -200,7 +260,7 @@ describe("addWorktree", () => {
         await addWorktree(
             {
                 repoRoot: "/repo",
-                slug: "man-233-pipeline",
+                slug: "por-233-pipeline",
                 phaseBranch: "autonomous-agent-workflow",
             },
             { runner },
@@ -208,7 +268,7 @@ describe("addWorktree", () => {
         expect(received).not.toBeNull();
         expect(received!.cwd).toBe("/repo");
         expect(received!.cmd[0]).toBe("git");
-        expect(received!.cmd).toContain(".worktrees/man-233-pipeline");
+        expect(received!.cmd).toContain(".worktrees/por-233-pipeline");
     });
 
     test("throws when git worktree add exits non-zero", async () => {
@@ -217,7 +277,7 @@ describe("addWorktree", () => {
             addWorktree(
                 {
                     repoRoot: "/repo",
-                    slug: "man-233-pipeline",
+                    slug: "por-233-pipeline",
                     phaseBranch: "autonomous-agent-workflow",
                 },
                 { runner },
@@ -249,7 +309,7 @@ describe("addWorktree", () => {
         };
         const args = {
             repoRoot: "/repo",
-            slug: "man-233-pipeline",
+            slug: "por-233-pipeline",
             phaseBranch: "autonomous-agent-workflow",
         };
         await addWorktree(args, { runner });

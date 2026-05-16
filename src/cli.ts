@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { promises as fs } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
+import { getConfig, loadConfig } from "./config.ts";
 import { extractFilesToModify, formatLintReport, lintIssue, type LintReport } from "./lint.ts";
 import {
     applyLabel,
@@ -14,13 +14,12 @@ import {
     postProjectUpdate,
     removeLabel,
 } from "./linear.ts";
-import { logPath, notify } from "./notifier.ts";
+import { getDefaultLogsRoot, logPath, notify } from "./notifier.ts";
 import { pickNext } from "./scheduler.ts";
 import {
     addWorktree,
     DEFAULT_BUN_CACHE_DIR,
     DEFAULT_CLAUDE_DIR,
-    DEFAULT_IMAGE,
     removeWorktree,
     spawnContainer,
 } from "./spawner.ts";
@@ -32,13 +31,15 @@ import {
 import {
     type ActiveRun,
     archiveRun,
-    defaultStateDirs,
+    getDefaultStateDirs,
     readActiveRun,
     type Task,
     writeActiveRun,
 } from "./state.ts";
 import {
     classifyOutcome,
+    DEFAULT_STATUS_FILE,
+    DEFAULT_VERDICT_FILE,
     discoverPrNumber,
     type Outcome,
     readReviewVerdict,
@@ -49,26 +50,45 @@ import {
     validatePhasePlan,
 } from "./validate-plan.ts";
 
-const ORCHESTRATOR_LABELS = [
-    "mandala/in-phase-run",
-    "mandala/needs-human",
-    "mandala/halt",
-    "mandala/auto-discovered-bug",
-];
+function orchestratorLabels(): string[] {
+    const p = getConfig().labelPrefix;
+    return [
+        `${p}/in-phase-run`,
+        `${p}/needs-human`,
+        `${p}/halt`,
+        `${p}/auto-discovered-bug`,
+    ];
+}
 
-const DEFAULT_LOGS_ROOT = join(homedir(), ".mandala-orch", "logs");
+function inPhaseRunLabel(): string {
+    return `${getConfig().labelPrefix}/in-phase-run`;
+}
 
-const HELP = `mandala-orch — autonomous Linear-phase orchestrator
+function needsHumanLabel(): string {
+    return `${getConfig().labelPrefix}/needs-human`;
+}
+
+function statusFilename(): string {
+    return getConfig().statusFile ?? DEFAULT_STATUS_FILE;
+}
+
+function verdictFilename(): string {
+    return getConfig().verdictFile ?? DEFAULT_VERDICT_FILE;
+}
+
+function helpText(): string {
+    const dirs = getDefaultStateDirs();
+    return `dmn — autonomous Linear-driven orchestrator
 
 Usage:
-  mandala-orch run-phase <linear-project-id> [--dry-run] [--lint]
-  mandala-orch run <task-id> [<task-id>...] [--dry-run] [--lint]
-  mandala-orch lint <task-id-or-path>
-  mandala-orch validate-phase-plan <plan-path>
-  mandala-orch status
-  mandala-orch halt
-  mandala-orch kill <task-id>
-  mandala-orch logs <task-id>
+  dmn run-phase <linear-project-id> [--dry-run] [--lint]
+  dmn run <task-id> [<task-id>...] [--dry-run] [--lint]
+  dmn lint <task-id-or-path>
+  dmn validate-phase-plan <plan-path>
+  dmn status
+  dmn halt
+  dmn kill <task-id>
+  dmn logs <task-id>
 
 Flags:
   --dry-run  Log intended actions without spawning containers or
@@ -82,9 +102,10 @@ Environment:
                     \`lint\` / \`validate-phase-plan\` subcommands.
 
 State:
-  Active run: ${defaultStateDirs.activeRun}
-  History:    ${defaultStateDirs.runsHistory}/<run-id>.json
+  Active run: ${dirs.activeRun}
+  History:    ${dirs.runsHistory}/<run-id>.json
 `;
+}
 
 type Argv = {
     subcommand: string | undefined;
@@ -233,7 +254,7 @@ async function runPhase(argv: Argv): Promise<number> {
     if (!projectId) {
         console.error("error: run-phase requires a Linear project id");
         console.error(
-            "usage: mandala-orch run-phase <linear-project-id> [--dry-run] [--lint]",
+            "usage: dmn run-phase <linear-project-id> [--dry-run] [--lint]",
         );
         return 1;
     }
@@ -271,9 +292,9 @@ async function runPhase(argv: Argv): Promise<number> {
         console.log(`[dry-run] run-phase`);
         console.log(`  linear_project_id: ${projectId}`);
         logIntendedActions([
-            `Verify no active run at ${defaultStateDirs.activeRun}.`,
+            `Verify no active run at ${getDefaultStateDirs().activeRun}.`,
             `Snapshot Todo+Queued issues from Linear project ${projectId}.`,
-            `Mass-flip Todo → Queued; apply 'mandala/in-phase-run' label.`,
+            `Mass-flip Todo → Queued; apply '${inPhaseRunLabel()}' label.`,
             `Build immutable task list with linear_blocked_by + files_to_modify.`,
             `Write active-run.json (status=running).`,
             `Loop: pickNext → spawn implement container → watch → spawn review container → mark Done or Todo.`,
@@ -287,9 +308,9 @@ async function runPhase(argv: Argv): Promise<number> {
 async function runTasks(argv: Argv): Promise<number> {
     const taskIds = argv.positional;
     if (taskIds.length === 0) {
-        console.error("error: run requires at least one task id (e.g., MAN-232)");
+        console.error(`error: run requires at least one task id (e.g., ${getConfig().linearTeamKey}-232)`);
         console.error(
-            "usage: mandala-orch run <task-id> [<task-id>...] [--dry-run] [--lint]",
+            "usage: dmn run <task-id> [<task-id>...] [--dry-run] [--lint]",
         );
         return 1;
     }
@@ -320,7 +341,7 @@ async function runTasks(argv: Argv): Promise<number> {
         console.log(`[dry-run] run`);
         console.log(`  tasks: ${taskIds.join(", ")}`);
         logIntendedActions([
-            `Verify no active run at ${defaultStateDirs.activeRun}.`,
+            `Verify no active run at ${getDefaultStateDirs().activeRun}.`,
             `Fetch each task from Linear; reject any not in Queued state.`,
             `Build immutable task list (no project filter).`,
             `Write active-run.json (status=running, type=tasks).`,
@@ -344,7 +365,7 @@ const TRANSIENT_BASE_BACKOFF_MS = 30_000; // 30s, doubles per retry
 const MAX_REVISIONS = 3;
 
 /**
- * End-to-end live runner for ad-hoc `mandala-orch run`. Validates
+ * End-to-end live runner for ad-hoc `dmn run`. Validates
  * pre-conditions, builds the active-run state, executes each task through
  * implement → review with retry, archives on completion. Failures of a
  * single task escalate to needs_human and the run continues
@@ -424,11 +445,11 @@ async function executeRunLive(taskIds: string[]): Promise<number> {
 }
 
 /**
- * End-to-end live runner for `mandala-orch run-phase <project-id>`. Pulls
+ * End-to-end live runner for `dmn run-phase <project-id>`. Pulls
  * the project's issues from Linear, builds an immutable snapshot (skip
  * rules, cycle detection, files-to-modify parsing per issue), creates
  * orchestrator labels if missing, mass-flips Todo → Queued, applies the
- * `mandala/in-phase-run` label, and runs the unified scheduler loop. On
+ * `<labelPrefix>/in-phase-run` label, and runs the unified scheduler loop. On
  * completion, posts a Linear project update with stats and archives the
  * run. The snapshot is immutable: issues created mid-run within the same
  * project are NOT picked up.
@@ -488,7 +509,7 @@ async function executePhaseRunLive(projectId: string): Promise<number> {
     }
 
     try {
-        await ensureLabels(ctx.linear, teamId, ORCHESTRATOR_LABELS);
+        await ensureLabels(ctx.linear, teamId, orchestratorLabels());
     } catch (e) {
         console.error(
             `warning: could not auto-create orchestrator labels: ${
@@ -512,10 +533,10 @@ async function executePhaseRunLive(projectId: string): Promise<number> {
             }
         }
         try {
-            await applyLabel(ctx.linear, issue, "mandala/in-phase-run");
+            await applyLabel(ctx.linear, issue, inPhaseRunLabel());
         } catch (e) {
             console.error(
-                `warning: could not apply mandala/in-phase-run to ${t.id}: ${
+                `warning: could not apply ${inPhaseRunLabel()} to ${t.id}: ${
                     (e as Error).message
                 }`,
             );
@@ -625,7 +646,7 @@ async function prepareRunContext(): Promise<RunContext | RunContextErr> {
     const existing = await readActiveRun();
     if (existing && existing.status === "running") {
         console.error(
-            `error: active run in progress (run_id=${existing.run_id}). Use \`mandala-orch status\` for details, \`mandala-orch halt\` to drain, or wait for completion.`,
+            `error: active run in progress (run_id=${existing.run_id}). Use \`dmn status\` for details, \`dmn halt\` to drain, or wait for completion.`,
         );
         return { ok: false, exitCode: 1 };
     }
@@ -634,7 +655,7 @@ async function prepareRunContext(): Promise<RunContext | RunContextErr> {
     const phaseBranch = await detectPhaseBranch(repoRoot);
     if (!phaseBranch) {
         console.error(
-            "error: could not detect PHASE_BRANCH from CLAUDE.md. Aborting.",
+            "error: could not resolve base branch from dmn.config.ts. Aborting.",
         );
         return { ok: false, exitCode: 1 };
     }
@@ -673,7 +694,7 @@ type RunLoopResult = {
 /**
  * Schedule-and-execute loop shared by `run` and `run-phase`. Picks the
  * next runnable task with `pickNext`, executes it, persists state, and
- * checks for an external halt (operator ran `mandala-orch halt`). Loops
+ * checks for an external halt (operator ran `dmn halt`). Loops
  * until the queue drains or halt is observed.
  *
  * The check happens **before** scheduling each task so a halt issued mid-
@@ -849,7 +870,7 @@ type FinalizeArgs = {
  * Phase-completion / run-completion handler. Decides the final status,
  * removes the in-phase-run label from each issue (if applicable), posts
  * a Linear project update with stats (run-phase only), archives
- * active-run.json into ~/.mandala-orch/runs/<run-id>.json, and emits the
+ * active-run.json into ~/.dmn/<projectName>/runs/<run-id>.json, and emits the
  * macOS notification. Idempotent on the disk side — finalizeRun only ever
  * runs once per orchestrator process invocation.
  */
@@ -874,10 +895,10 @@ async function finalizeRun(args: FinalizeArgs): Promise<number> {
             const issue = issueRefs.get(t.id);
             if (!issue) continue;
             try {
-                await removeLabel(linear, issue, "mandala/in-phase-run");
+                await removeLabel(linear, issue, inPhaseRunLabel());
             } catch (e) {
                 console.error(
-                    `warning: could not remove mandala/in-phase-run from ${t.id}: ${
+                    `warning: could not remove ${inPhaseRunLabel()} from ${t.id}: ${
                         (e as Error).message
                     }`,
                 );
@@ -920,14 +941,14 @@ async function finalizeRun(args: FinalizeArgs): Promise<number> {
     console.log("─────────────────────────────────────────────\n");
 
     const notifTitle = result.halted
-        ? "Mandala run halted"
+        ? "dmn run halted"
         : projectId !== null
         ? failedCount > 0 || queuedCount > 0
-            ? "Mandala phase finished with failures"
-            : "Mandala phase complete"
+            ? "dmn phase finished with failures"
+            : "dmn phase complete"
         : failedCount > 0 || queuedCount > 0
-        ? "Mandala run finished with failures"
-        : "Mandala run complete";
+        ? "dmn run finished with failures"
+        : "dmn run complete";
     await notify({
         title: notifTitle,
         message: `${doneCount}/${run.tasks.length} tasks done`,
@@ -945,7 +966,7 @@ function formatPhaseUpdateBody(
     queuedCount: number,
 ): string {
     const lines: string[] = [];
-    lines.push(`**mandala-orch run \`${run.run_id}\` finished.**`);
+    lines.push(`**dmn run \`${run.run_id}\` finished.**`);
     lines.push("");
     lines.push(`- Status: \`${run.status}\``);
     lines.push(`- Phase branch: \`${run.phase_branch}\``);
@@ -998,7 +1019,7 @@ type TaskResult =
  * 3-strike / transient-backoff retry policy. Returns `{ result: "done" }`
  * on success (PR merged, Linear status Done) or `{ result: "needs_human",
  * failure }` when either retry counter exhausts, OR when the operator
- * issues `mandala-orch kill <task-id>` mid-run. The discriminated `failure`
+ * issues `dmn kill <task-id>` mid-run. The discriminated `failure`
  * lets the caller surface the actual exit reason to the human (strike vs
  * transient exhaustion vs operator kill) instead of conflating them.
  *
@@ -1183,7 +1204,7 @@ async function runOneCycle(
             );
             // Remove stale verdict file so the implement agent isn't confused by it.
             try {
-                await fs.unlink(join(worktreeDir, ".mandala-review-verdict"));
+                await fs.unlink(join(worktreeDir, verdictFilename()));
             } catch { /* absent is fine */ }
 
             const reimplementResult = await spawnAndWatch({
@@ -1239,12 +1260,13 @@ async function spawnAndWatch(args: SpawnAndWatchArgs): Promise<CycleResult> {
             args.prNumber !== undefined ? ` PR=${args.prNumber}` : ""
         } → ${log}`,
     );
-    const containerName = `mandala-${args.task.id}-${args.taskType}-${Date.now()}`;
+    const containerName = `dmn-${args.task.id}-${args.taskType}-${Date.now()}`;
     args.task.container_id = containerName;
     await writeActiveRun(args.run);
+    const config = getConfig();
     const { exitCode } = await spawnContainer(
         {
-            image: DEFAULT_IMAGE,
+            image: config.runnerImage,
             taskType: args.taskType,
             linearId: args.taskType === "implement" ? args.task.id : undefined,
             prNumber: args.prNumber,
@@ -1256,13 +1278,16 @@ async function spawnAndWatch(args: SpawnAndWatchArgs): Promise<CycleResult> {
             worktreeDir: args.worktreeDir,
             repoRoot: args.repoRoot,
             containerName,
-            publishDevPort: args.taskType === "implement",
+            devServers: config.devServers,
+            publishDevPort: args.taskType === "implement" && config.devServers.length === 0,
+            statusFile: statusFilename(),
+            verdictFile: verdictFilename(),
             effort: args.effort,
         },
         { logFile: log },
     );
     args.task.container_id = null;
-    const status = await readStatus(args.worktreeDir);
+    const status = await readStatus(args.worktreeDir, statusFilename());
     const outcome: Outcome = classifyOutcome({ exitCode, status });
     if (outcome === "ok") return { outcome: "ok" };
     return {
@@ -1290,10 +1315,10 @@ async function escalateNeedsHuman(
         : `after ${failure.transientRetries} consecutive transient failures (transient-retry limit; ${failure.strikes} prior strike${
             failure.strikes === 1 ? "" : "s"
         })`;
-    const errorBody = `mandala-orch gave up on ${task.id} ${reasonLine}.\n\n` +
+    const errorBody = `dmn gave up on ${task.id} ${reasonLine}.\n\n` +
         `Last error:\n${task.last_error ?? "(no error captured)"}\n\n` +
-        `Inspect logs in \`~/.mandala-orch/logs/\` and the worktree at \`.worktrees/${task.slug}\`. ` +
-        `Once fixed, flip the issue back to Queued and re-run \`mandala-orch run ${task.id}\`.`;
+        `Inspect logs in \`${getDefaultLogsRoot()}/\` and the worktree at \`.worktrees/${task.slug}\`. ` +
+        `Once fixed, flip the issue back to Queued and re-run \`dmn run ${task.id}\`.`;
     try {
         await flipStatus(linear, issue, "Todo");
     } catch (e) {
@@ -1304,10 +1329,10 @@ async function escalateNeedsHuman(
         );
     }
     try {
-        await applyLabel(linear, issue, "mandala/needs-human");
+        await applyLabel(linear, issue, needsHumanLabel());
     } catch (e) {
         console.error(
-            `[${task.id}] warning: failed to apply mandala/needs-human label: ${
+            `[${task.id}] warning: failed to apply ${needsHumanLabel()} label: ${
                 (e as Error).message
             }`,
         );
@@ -1322,7 +1347,7 @@ async function escalateNeedsHuman(
         );
     }
     await notify({
-        title: `Mandala: ${task.id} needs human attention`,
+        title: `dmn: ${task.id} needs human attention`,
         message: task.last_error?.slice(0, 200) ??
             (failure.kind === "strikes"
                 ? `${failure.strikes}-strike limit hit`
@@ -1351,6 +1376,12 @@ async function resolveGhToken(): Promise<string | null> {
 }
 
 async function detectPhaseBranch(repoRoot: string): Promise<string | null> {
+    const baseBranch = getConfig().baseBranch;
+    if (baseBranch.source === "literal") {
+        return baseBranch.value;
+    }
+    // claude-md-phase-branch: read PHASE_BRANCH=… from CLAUDE.md, with an
+    // env-var override for emergency redirects.
     if (process.env.PHASE_BRANCH) return process.env.PHASE_BRANCH;
     try {
         const md = await fs.readFile(join(repoRoot, "CLAUDE.md"), "utf-8");
@@ -1368,9 +1399,9 @@ function generateRunId(): string {
 }
 
 function deriveSlug(issue: IssueRef): string {
-    // Naming convention: `man-XX-<short-desc>` (CLAUDE.md feedback). Strip
-    // non-alphanumerics from the title, lower-case, and cap length so the
-    // resulting branch name is git/docker-safe.
+    // Naming convention: `<id-lc>-<short-desc>`. Strip non-alphanumerics
+    // from the title, lower-case, and cap length so the resulting branch
+    // name is git/docker-safe.
     const titleSlug = issue.title
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, "-")
@@ -1389,7 +1420,7 @@ async function lint(argv: Argv): Promise<number> {
     const target = argv.positional[0];
     if (!target) {
         console.error("error: lint requires an issue id or markdown file path");
-        console.error("usage: mandala-orch lint <task-id-or-path>");
+        console.error("usage: dmn lint <task-id-or-path>");
         return 1;
     }
     let body: string;
@@ -1424,7 +1455,7 @@ async function validatePhasePlanCmd(argv: Argv): Promise<number> {
         console.error(
             "error: validate-phase-plan requires a path to a JSON plan file",
         );
-        console.error("usage: mandala-orch validate-phase-plan <plan-path>");
+        console.error("usage: dmn validate-phase-plan <plan-path>");
         return 1;
     }
     let raw: string;
@@ -1460,7 +1491,7 @@ async function validatePhasePlanCmd(argv: Argv): Promise<number> {
 }
 
 /**
- * `mandala-orch status` — read active-run.json and render a per-task
+ * `dmn status` — read active-run.json and render a per-task
  * progress table. Operates by reading on-disk state, not in-memory state,
  * so it works correctly across orchestrator process restarts mid-run
  * (operator can `Ctrl-C` the orchestrator, re-run `status`, see where
@@ -1510,7 +1541,7 @@ async function status(_argv: Argv): Promise<number> {
 }
 
 /**
- * `mandala-orch halt` — graceful drain. Atomically flips the active-run
+ * `dmn halt` — graceful drain. Atomically flips the active-run
  * status to `halted` so the orchestrator's runLoop stops scheduling new
  * tasks at the next iteration. The currently-spawned container is NOT
  * killed; its task finishes naturally. After the in-flight task completes,
@@ -1539,7 +1570,7 @@ async function halt(_argv: Argv): Promise<number> {
 }
 
 /**
- * `mandala-orch kill <task-id>` — terminate one in-flight container and
+ * `dmn kill <task-id>` — terminate one in-flight container and
  * mark the matching task `needs_human` so the orchestrator's executeTask
  * loop bails out instead of treating the docker-kill as a transient
  * retryable failure. Re-uses the same external-detection mechanism as
@@ -1555,7 +1586,7 @@ async function killTask(argv: Argv): Promise<number> {
     const taskId = argv.positional[0];
     if (!taskId) {
         console.error("error: kill requires a task id");
-        console.error("usage: mandala-orch kill <task-id>");
+        console.error("usage: dmn kill <task-id>");
         return 1;
     }
     const run = await readActiveRun();
@@ -1605,8 +1636,8 @@ async function killTask(argv: Argv): Promise<number> {
 }
 
 /**
- * `mandala-orch logs <task-id>` — tail the most-recent log for a task.
- * Logs live in `~/.mandala-orch/logs/<run-id>/<task-id>-<task-type>-<ts>.log`
+ * `dmn logs <task-id>` — tail the most-recent log for a task.
+ * Logs live in `~/.dmn/<projectName>/logs/<run-id>/<task-id>-<task-type>-<ts>.log`
  * (see notifier.ts:logPath). One task can have multiple log files (separate
  * implement and review containers, plus retries on each); we tail the
  * lexicographically-latest match across all run directories so a stale
@@ -1617,13 +1648,13 @@ async function logs(argv: Argv): Promise<number> {
     const taskId = argv.positional[0];
     if (!taskId) {
         console.error("error: logs requires a task id");
-        console.error("usage: mandala-orch logs <task-id>");
+        console.error("usage: dmn logs <task-id>");
         return 1;
     }
     const latest = await findLatestLogFile(taskId);
     if (latest === null) {
         console.error(
-            `error: no log file found for ${taskId} under ${DEFAULT_LOGS_ROOT}`,
+            `error: no log file found for ${taskId} under ${getDefaultLogsRoot()}`,
         );
         return 1;
     }
@@ -1637,15 +1668,16 @@ async function logs(argv: Argv): Promise<number> {
 }
 
 async function findLatestLogFile(taskId: string): Promise<string | null> {
+    const logsRoot = getDefaultLogsRoot();
     let runDirs: string[];
     try {
-        runDirs = await fs.readdir(DEFAULT_LOGS_ROOT);
+        runDirs = await fs.readdir(logsRoot);
     } catch {
         return null;
     }
     let best: { path: string; mtime: number } | null = null;
     for (const runDir of runDirs) {
-        const dirPath = join(DEFAULT_LOGS_ROOT, runDir);
+        const dirPath = join(logsRoot, runDir);
         let entries: string[];
         try {
             entries = await fs.readdir(dirPath);
@@ -1688,17 +1720,23 @@ function isSubcommand(name: string | undefined): name is SubcommandName {
 
 async function main(): Promise<number> {
     const argv = parseArgv(process.argv.slice(2));
+    try {
+        await loadConfig();
+    } catch (e) {
+        console.error(`error: ${(e as Error).message}`);
+        return 1;
+    }
     if (argv.flags.has("--help") || argv.flags.has("-h")) {
-        console.log(HELP);
+        console.log(helpText());
         return 0;
     }
     if (!argv.subcommand) {
-        console.error(HELP);
+        console.error(helpText());
         return 1;
     }
     if (!isSubcommand(argv.subcommand)) {
         console.error(`error: unknown subcommand '${argv.subcommand}'`);
-        console.error(HELP);
+        console.error(helpText());
         return 1;
     }
     return subcommands[argv.subcommand](argv);

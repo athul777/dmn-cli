@@ -2,7 +2,7 @@
 //
 // "Snapshot" is the operator-facing word for "freeze the project state right
 // now and only execute that frozen list, even if Linear gets new issues mid-
-// run." Once `mandala-orch run-phase` has produced a Snapshot and written
+// run." Once `dmn run-phase` has produced a Snapshot and written
 // active-run.json, new Linear issues created in the same project are NOT
 // auto-included — that's the immutability contract from the design doc.
 //

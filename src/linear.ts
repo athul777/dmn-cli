@@ -1,7 +1,7 @@
 // Thin Linear GraphQL wrapper for the orchestrator's needs:
-//   - resolve issue identifier (MAN-XXX) to internal UUID + team key
+//   - resolve issue identifier (e.g. POR-XXX) to internal UUID + team key
 //   - flip workflow state by name (Queued → In Progress, * → Todo)
-//   - apply / remove labels (mandala/needs-human, mandala/in-phase-run)
+//   - apply / remove orchestrator labels (e.g. <prefix>/needs-human)
 //   - post comments
 //
 // We deliberately do NOT depend on the Linear MCP server: the host
@@ -21,13 +21,13 @@ export type LinearClient = {
 export type IssueRef = {
     /** Internal Linear UUID (used by all mutations). */
     uuid: string;
-    /** Public identifier, e.g. "MAN-233". */
+    /** Public identifier, e.g. "POR-233". */
     identifier: string;
     /** Issue title, used to derive worktree slugs. */
     title: string;
     /** Team UUID (needed to scope label/state lookups). */
     teamId: string;
-    /** Team key, e.g. "MAN". */
+    /** Team key, e.g. "POR". */
     teamKey: string;
     /** Current workflow state name, e.g. "Queued". */
     stateName: string;

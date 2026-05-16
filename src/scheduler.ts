@@ -48,7 +48,7 @@ export function pickNext(
 }
 
 /**
- * Same predicate the loop uses, exported for diagnostics: `mandala-orch
+ * Same predicate the loop uses, exported for diagnostics: `dmn
  * status` can list "why is this task still queued?" by surfacing which
  * blockers haven't been satisfied yet.
  */

@@ -3,14 +3,15 @@
 // Notifier is intentionally thin: the orchestrator decides *when* to notify
 // (3-strike escalation, run completion); this module only knows *how* to
 // emit a notification on macOS via `osascript` and where each task's log
-// file should land. Logs go to `~/.mandala-orch/logs/<run-id>/<task-id>-
-// <task-type>-<timestamp>.log` so the user can `tail -f` an active task or
-// archaeologise a dead one. Logs are never deleted by the orchestrator —
+// file should land. Logs go to `~/.dmn/<projectName>/logs/<run-id>/<task-
+// id>-<task-type>-<timestamp>.log` so the user can `tail -f` an active task
+// or archaeologise a dead one. Logs are never deleted by the orchestrator —
 // "aggressive keep-everything for v1" per the design plan.
 
 import { promises as fs } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { getConfig } from "./config.ts";
 
 export type NotifyArgs = {
     title: string;
@@ -29,7 +30,9 @@ export type NotifierDeps = {
     logsRoot?: string;
 };
 
-const DEFAULT_LOGS_ROOT = join(homedir(), ".mandala-orch", "logs");
+export function getDefaultLogsRoot(): string {
+    return join(homedir(), ".dmn", getConfig().projectName, "logs");
+}
 
 export async function notify(
     args: NotifyArgs,
@@ -57,7 +60,7 @@ export async function logPath(
     args: LogPathArgs,
     deps: NotifierDeps = {},
 ): Promise<string> {
-    const root = deps.logsRoot ?? DEFAULT_LOGS_ROOT;
+    const root = deps.logsRoot ?? getDefaultLogsRoot();
     const runDir = join(root, args.runId);
     await fs.mkdir(runDir, { recursive: true });
     const ts = new Date().toISOString().replace(/[:.]/g, "-");

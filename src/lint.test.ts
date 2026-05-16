@@ -20,10 +20,10 @@ Small.
 ## Agent Context
 
 ### Key Files to Read First
-- \`mandala-orch/src/cli.ts\` — needed to understand subcommands
+- \`dmn/src/cli.ts\` — needed to understand subcommands
 
 ### Files to Modify
-- \`mandala-orch/src/cli.ts\` — wire new subcommand
+- \`dmn/src/cli.ts\` — wire new subcommand
 
 ### Architecture Constraints
 - No data migrations.
@@ -32,7 +32,7 @@ Small.
 - Auto-fix lint findings.
 
 ### Test Requirements
-- Run: \`bun test mandala-orch/src/lint.test.ts\`
+- Run: \`bun test dmn/src/lint.test.ts\`
 `;
 
 const ALL_PRESENT_FILE_EXISTS = () => true;
@@ -103,7 +103,7 @@ describe("lintIssue", () => {
 
     test("rejects vague Test Requirements (no runnable command)", async () => {
         const vague = COMPLIANT.replace(
-            "- Run: `bun test mandala-orch/src/lint.test.ts`",
+            "- Run: `bun test dmn/src/lint.test.ts`",
             "- Verify the tests pass.",
         );
         const r = await lintIssue(vague, {
@@ -117,8 +117,8 @@ describe("lintIssue", () => {
 
     test("rejects bare globs in Files to Modify", async () => {
         const glob = COMPLIANT.replace(
-            "- `mandala-orch/src/cli.ts` — wire new subcommand",
-            "- `mandala-orch/src/**/*.ts` — wire new subcommand",
+            "- `dmn/src/cli.ts` — wire new subcommand",
+            "- `dmn/src/**/*.ts` — wire new subcommand",
         );
         const r = await lintIssue(glob, {
             fileExists: ALL_PRESENT_FILE_EXISTS,
@@ -131,7 +131,7 @@ describe("lintIssue", () => {
 
     test("rejects a Files-to-Read path that does not exist on disk", async () => {
         const r = await lintIssue(COMPLIANT, {
-            fileExists: (p) => p !== "mandala-orch/src/cli.ts",
+            fileExists: (p) => p !== "dmn/src/cli.ts",
         });
         expect(r.ok).toBe(false);
         expect(r.findings.some((f) => f.rule === "files-to-read-missing")).toBe(
@@ -186,7 +186,7 @@ describe("lintIssue", () => {
 describe("extractFilesToModify", () => {
     test("extracts each leading backticked path from the section", () => {
         const out = extractFilesToModify(COMPLIANT);
-        expect(out).toEqual(["mandala-orch/src/cli.ts"]);
+        expect(out).toEqual(["dmn/src/cli.ts"]);
     });
 
     test("returns empty when the section is missing", () => {
@@ -200,8 +200,8 @@ describe("extractFilesToModify", () => {
 
 describe("formatLintReport", () => {
     test("renders pass without findings", () => {
-        const out = formatLintReport({ ok: true, findings: [] }, "MAN-235");
-        expect(out).toBe("lint pass: MAN-235");
+        const out = formatLintReport({ ok: true, findings: [] }, "POR-235");
+        expect(out).toBe("lint pass: POR-235");
     });
 
     test("renders FAIL with each finding indented", () => {
