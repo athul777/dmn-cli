@@ -22,7 +22,7 @@
 import { promises as fs } from "node:fs";
 import * as path from "node:path";
 
-import { allocateId, IdAllocator, IdAllocatorError, readCounter } from "./id.ts";
+import { IdAllocator, IdAllocatorError, readCounter } from "./id.ts";
 import {
     parseIssue,
     parseMilestoneYaml,
@@ -64,8 +64,8 @@ export type IssueFilter = {
 
 export type CreateIssueInput = {
     title: string;
-    /** Free-form markdown for the body. The serializer wraps it in a
-     *  `# <title>` heading + `## Description` section if missing. */
+    /** Free-form markdown for the body. The serializer prepends a
+     *  `# <title>` heading; the description follows verbatim. */
     description?: string;
     status?: CanonicalStatus;
     labels?: string[];
@@ -213,7 +213,7 @@ export class LocalStore {
             canceled_at: status === "canceled" ? nowIso : null,
             body: buildInitialBody(input.title, input.description ?? ""),
         };
-        validateDependsOn(issue, []);
+        validateDependsOn(issue);
         const filePath = this.issuePath(id);
         await fs.mkdir(path.dirname(filePath), { recursive: true });
         await atomicWrite(filePath, serializeIssue(issue));
@@ -226,7 +226,7 @@ export class LocalStore {
     async updateIssue(id: string, patch: UpdateIssuePatch): Promise<Issue> {
         const existing = await this.getIssue(id);
         const merged = applyPatch(existing, patch, this.nowFn());
-        validateDependsOn(merged, [existing.id]);
+        validateDependsOn(merged);
         await atomicWrite(this.issuePath(id), serializeIssue(merged));
         return merged;
     }
@@ -471,16 +471,10 @@ function applyPatch(existing: Issue, patch: UpdateIssuePatch, now: Date): Issue 
     return merged;
 }
 
-function validateDependsOn(issue: Issue, _siblings: string[]): void {
+function validateDependsOn(issue: Issue): void {
     if (issue.depends_on.includes(issue.id)) {
         throw new StoreError(`issue ${issue.id} cannot depend on itself`);
     }
-    // Detection of cross-issue cycles is intentionally not done here —
-    // that requires loading the whole graph and belongs at the call site
-    // (LocalStore.checkGraph, or the LocalTrackerProvider on write).
-    // _siblings is unused today; the parameter is kept so the call-site
-    // contract stays stable when we add the graph check.
-    void _siblings;
 }
 
 function buildInitialBody(title: string, description: string): string {
