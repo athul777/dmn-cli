@@ -2,6 +2,7 @@
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import { type DmnConfig, getConfig, loadConfig } from "./config.ts";
+import { doctor } from "./doctor.ts";
 import { init } from "./init.ts";
 import { extractFilesToModify, formatLintReport, lintIssue, type LintReport } from "./lint.ts";
 import { getDefaultLogsRoot, logPath, notify } from "./notifier.ts";
@@ -113,6 +114,7 @@ function helpText(): string {
 
 Usage:
   dmn init [--force]
+  dmn doctor
   dmn run-phase <linear-project-id> [--dry-run] [--lint]
   dmn run <task-id> [<task-id>...] [--dry-run] [--lint]
   dmn lint <task-id-or-path>
@@ -2241,8 +2243,13 @@ async function branchCmd(_argv: Argv): Promise<number> {
     return runBranchCmd(process.argv.slice(3), deps);
 }
 
+async function doctorCmd(_argv: Argv): Promise<number> {
+    return doctor();
+}
+
 const subcommands = {
     "init": init,
+    "doctor": doctorCmd,
     "run-phase": runPhase,
     "run": runTasks,
     "lint": lint,
@@ -2276,11 +2283,15 @@ async function main(): Promise<number> {
         console.log(await versionText());
         return 0;
     }
-    try {
-        await loadConfig();
-    } catch (e) {
-        console.error(`error: ${(e as Error).message}`);
-        return 1;
+    // `dmn doctor` validates the config file itself, so it must run even
+    // when `loadConfig()` would otherwise short-circuit the dispatcher.
+    if (argv.subcommand !== "doctor") {
+        try {
+            await loadConfig();
+        } catch (e) {
+            console.error(`error: ${(e as Error).message}`);
+            return 1;
+        }
     }
     if (argv.flags.has("--help") || argv.flags.has("-h")) {
         console.log(helpText());
