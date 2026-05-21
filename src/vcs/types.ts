@@ -47,7 +47,12 @@ export type OpenPrArgs = {
     head: string;
     title: string;
     body: string;
+    /** When true, open as a draft PR. Defaults to false. */
+    draft?: boolean;
 };
+
+/** Strategy used when merging a PR via the host's REST merge endpoint. */
+export type MergeMethod = "squash" | "rebase" | "merge";
 
 export interface VcsProvider {
     /**
@@ -74,6 +79,31 @@ export interface VcsProvider {
     ): Promise<void>;
     /** Open a new PR. Returns the freshly created PR. */
     openPr(args: OpenPrArgs): Promise<Pr>;
+    /**
+     * Submit a comment-only review (event=COMMENT) — used by
+     * `dmn pr review --comment "body"`. Distinct from `submitPrReview`
+     * because the orchestrator's `ReviewVerdict` deliberately models only
+     * the two states it acts on (approved / changes_needed); a COMMENT
+     * event is neither.
+     */
+    submitPrReviewComment(prNumber: number, body: string): Promise<void>;
+    /**
+     * Add a single comment on the PR. With `path` and `line` set, posts
+     * an inline review comment anchored to the diff; otherwise posts a
+     * top-level conversation comment. Distinct from `submitPrReview` in
+     * that no verdict is submitted.
+     */
+    addPrComment(
+        prNumber: number,
+        body: string,
+        opts?: { path?: string; line?: number },
+    ): Promise<void>;
+    /**
+     * Merge the PR using the requested strategy. Throws on rejection
+     * (e.g. failing checks, branch protection); callers surface the
+     * error message to the user.
+     */
+    mergePr(prNumber: number, method: MergeMethod): Promise<void>;
 }
 
 /**

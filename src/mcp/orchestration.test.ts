@@ -136,6 +136,20 @@ function makeMockVcs(opts: MockVcsOpts = {}): {
             calls.push({ method: "openPr", args: _args });
             return pr ?? { number: 1 };
         },
+        async submitPrReviewComment(_prNumber: number, _body: string) {
+            // Not exercised by these tests; present so the stub satisfies
+            // the VcsProvider interface added in POR-206.
+        },
+        async addPrComment(
+            _prNumber: number,
+            _body: string,
+            _opts?: { path?: string; line?: number },
+        ) {
+            // See submitPrReviewComment note above.
+        },
+        async mergePr(_prNumber: number, _method: "squash" | "rebase" | "merge") {
+            // See submitPrReviewComment note above.
+        },
     };
     return { vcs, calls };
 }

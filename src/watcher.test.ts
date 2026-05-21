@@ -209,6 +209,9 @@ describe("discoverPrNumber", () => {
         getPrReview: async () => ({ verdict: null, body: "", comments: [] }),
         submitPrReview: async () => {},
         openPr: async () => ({ number: 0 }),
+        submitPrReviewComment: async () => {},
+        addPrComment: async () => {},
+        mergePr: async () => {},
     });
 
     test("returns the PR number when branch probe succeeds", async () => {
