@@ -1,10 +1,14 @@
 import { describe, expect, test } from "bun:test";
+import { promises as fs } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { DmnConfig } from "../config.ts";
 import {
     DEFAULT_LINEAR_STATUS_MAP,
     DEFAULT_LOCAL_STATUS_MAP,
     DEFAULT_TRACKER_TYPE,
     LinearTrackerProvider,
+    LocalTrackerProvider,
     loadTracker,
 } from "./index.ts";
 import type { CanonicalStatus, StatusMap } from "./types.ts";
@@ -48,13 +52,36 @@ describe("loadTracker", () => {
         expect(() => loadTracker(baseConfig(), {})).toThrow(/apiKey/);
     });
 
-    test("throws the local-not-implemented error when tracker.type is 'local'", () => {
-        expect(() =>
-            loadTracker(baseConfig({ tracker: { type: "local" } })),
-        ).toThrow(/local tracker provider is not yet implemented/);
-        expect(() =>
-            loadTracker(baseConfig({ tracker: { type: "local" } })),
-        ).toThrow(/POR-202/);
+    test("constructs LocalTrackerProvider when tracker.type is 'local'", async () => {
+        const root = await fs.mkdtemp(
+            join(tmpdir(), `dmn-tracker-factory-${process.pid}-`),
+        );
+        try {
+            const tracker = loadTracker(
+                baseConfig({ tracker: { type: "local" } }),
+                { repoRoot: root },
+            );
+            expect(tracker.type).toBe("local");
+            expect(tracker).toBeInstanceOf(LocalTrackerProvider);
+        } finally {
+            await fs.rm(root, { recursive: true, force: true });
+        }
+    });
+
+    test("local tracker does not require an apiKey", async () => {
+        const root = await fs.mkdtemp(
+            join(tmpdir(), `dmn-tracker-factory-${process.pid}-`),
+        );
+        try {
+            expect(() =>
+                loadTracker(
+                    baseConfig({ tracker: { type: "local" } }),
+                    { repoRoot: root },
+                ),
+            ).not.toThrow();
+        } finally {
+            await fs.rm(root, { recursive: true, force: true });
+        }
     });
 
     test("accepts a caller-supplied statusMap override", () => {
