@@ -82,6 +82,16 @@ export class LocalTrackerProvider implements TrackerProvider {
         return localIssues.map(toCanonicalIssue);
     }
 
+    /** List every issue in the .dmn/ tree regardless of project. Not part
+     *  of the canonical `TrackerProvider` interface — exposed so the
+     *  `dmn issue list` CLI (with no `--project` flag) can enumerate every
+     *  issue, which is meaningful for a file-backed tracker but not for
+     *  Linear (whose listing API is project-scoped). */
+    async listAllIssues(): Promise<Issue[]> {
+        const localIssues = await this.store.listIssues({});
+        return localIssues.map(toCanonicalIssue);
+    }
+
     async getIssue(id: string): Promise<Issue> {
         return toCanonicalIssue(await this.store.getIssue(id));
     }
