@@ -1,0 +1,47 @@
+# Local override of the bundled implement-review workflow. Demonstrates the
+# optional `transitions` block from docs/local-tracker-schema.md — the
+# provider will reject any transitionStatus() call whose (from, to) edge is
+# not listed below.
+#
+# The steps section is otherwise identical to templates/workflows/implement-review.yml.
+
+name: implement-review
+description: |
+  Standard two-step workflow with an explicit status-transition policy. A
+  human picks issues out of `queued`, an implement agent moves them through
+  `in_progress` → `in_review`, and a review agent lands them in `done`.
+
+transitions:
+  queued:        [in_progress, canceled]
+  in_progress:   [in_review, needs_human, canceled]
+  in_review:     [done, in_progress, needs_human, canceled]
+  needs_human:   [queued, in_progress, canceled]
+  done:          []
+  canceled:      [queued]
+
+steps:
+  - name: implement
+    agent_executor: claude-code
+    prompt_template: implement-container
+    success_criteria: status_file_ok
+    outputs_to_next_step:
+      - pr_number
+    skills:
+      - dmn-tracker
+    retry_policy:
+      max_strikes: 3
+      max_transient_retries: 5
+
+  - name: review
+    agent_executor: claude-code
+    prompt_template: review-container
+    success_criteria: review_verdict_approved
+    outputs_to_next_step: []
+    skills:
+      - dmn-tracker
+    on_changes_needed:
+      rerun_step: implement
+      max_revisions: 3
+    retry_policy:
+      max_strikes: 3
+      max_transient_retries: 5

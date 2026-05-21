@@ -1,0 +1,7 @@
+id: v0.2
+name: dmn v0.2
+project: dmn-core
+target_date: 2026-06-15
+description: |
+  Standalone-mode launch — local file-backed tracker, first OSS release on
+  npm, docs covering the no-Linear workflow end-to-end.
