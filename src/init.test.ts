@@ -42,6 +42,7 @@ const PLEXX_CONFIG: DmnConfig = {
         triggerGlobs: ["**/*.tsx", "**/*.css"],
     },
     template: "render",
+    vcs: { type: "github" },
 };
 
 // Same shape but serialised for writing to a real on-disk dmn.config.ts the

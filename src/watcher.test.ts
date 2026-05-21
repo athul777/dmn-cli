@@ -9,6 +9,7 @@ import {
     readStatus,
     type StatusFile,
 } from "./watcher.ts";
+import type { Pr, VcsProvider } from "./vcs/types.ts";
 
 const TEST_BASE = join(tmpdir(), `dmn-watcher-test-${process.pid}`);
 
@@ -188,100 +189,75 @@ describe("classifyOutcomeWithHistory — deterministic failure shortcut", () => 
 });
 
 describe("discoverPrNumber", () => {
+    type Call = { method: "findPrForBranch" | "findPrForIssueId"; arg: string };
+    const stubVcs = (
+        impl: {
+            findPrForBranch: (b: string) => Promise<Pr | null>;
+            findPrForIssueId?: (id: string) => Promise<Pr | null>;
+        },
+        calls?: Call[],
+    ): VcsProvider => ({
+        findPrForBranch: async (b) => {
+            calls?.push({ method: "findPrForBranch", arg: b });
+            return impl.findPrForBranch(b);
+        },
+        findPrForIssueId: async (id) => {
+            calls?.push({ method: "findPrForIssueId", arg: id });
+            return impl.findPrForIssueId ? impl.findPrForIssueId(id) : null;
+        },
+        getPrDiff: async () => "",
+        getPrReview: async () => ({ verdict: null, body: "", comments: [] }),
+        submitPrReview: async () => {},
+        openPr: async () => ({ number: 0 }),
+    });
+
     test("returns the PR number when branch probe succeeds", async () => {
-        // gh api + --jq outputs the scalar "42", not raw JSON array
-        const fakeSpawn = async () => ({ exitCode: 0, stdout: "42\n" });
-        const n = await discoverPrNumber("por-233-foo", "/repo", {
-            spawn: fakeSpawn,
-        });
-        expect(n).toBe(42);
+        const vcs = stubVcs({ findPrForBranch: async () => ({ number: 42 }) });
+        expect(await discoverPrNumber(vcs, "por-233-foo")).toBe(42);
     });
 
-    test("returns null when branch probe returns empty and no linearId", async () => {
-        // jq .[0].number on an empty array outputs "null"
-        const fakeSpawn = async () => ({ exitCode: 0, stdout: "null\n" });
-        const n = await discoverPrNumber("por-233-foo", "/repo", {
-            spawn: fakeSpawn,
-        });
-        expect(n).toBeNull();
+    test("returns null when branch probe returns null and no linearId", async () => {
+        const vcs = stubVcs({ findPrForBranch: async () => null });
+        expect(await discoverPrNumber(vcs, "por-233-foo")).toBeNull();
     });
 
-    test("returns null when branch probe exits non-zero and no linearId fallback", async () => {
-        const fakeSpawn = async () => ({ exitCode: 1, stdout: "" });
-        const n = await discoverPrNumber("por-233-foo", "/repo", {
-            spawn: fakeSpawn,
-        });
-        expect(n).toBeNull();
+    test("does NOT call findPrForIssueId when branch probe succeeds", async () => {
+        const calls: Call[] = [];
+        const vcs = stubVcs(
+            {
+                findPrForBranch: async () => ({ number: 42 }),
+                findPrForIssueId: async () => ({ number: 99 }),
+            },
+            calls,
+        );
+        await discoverPrNumber(vcs, "por-233-foo", { linearId: "POR-233" });
+        expect(calls).toEqual([{ method: "findPrForBranch", arg: "por-233-foo" }]);
     });
 
-    test("primary probe uses REST API URL with query params", async () => {
-        const captured: string[][] = [];
-        const fakeSpawn = async (cmd: string[]) => {
-            captured.push(cmd);
-            return { exitCode: 0, stdout: "7\n" };
-        };
-        await discoverPrNumber("por-233-foo", "/repo", { spawn: fakeSpawn });
-        expect(captured).toHaveLength(1);
-        expect(captured[0]).toEqual([
-            "gh", "api",
-            "repos/{owner}/{repo}/pulls?head={owner}:por-233-foo&state=open",
-            "--jq", ".[0].number",
-        ]);
-    });
-
-    test("falls back to title search when branch probe returns empty and linearId provided", async () => {
-        // Simulates a fork PR where branch probe finds nothing but the PR
-        // exists and can be located by Linear ID title search.
-        const captured: string[][] = [];
-        const fakeSpawn = async (cmd: string[]) => {
-            captured.push(cmd);
-            // First call (branch probe) returns null (empty); second (title search) returns PR.
-            return cmd.includes("repos/{owner}/{repo}/pulls")
-                ? { exitCode: 0, stdout: "null\n" }
-                : { exitCode: 0, stdout: '[{"number":181}]' };
-        };
-        const n = await discoverPrNumber("por-250-foo", "/repo", {
-            linearId: "POR-250",
-            spawn: fakeSpawn,
-        });
+    test("falls back to findPrForIssueId when branch probe returns null and linearId provided", async () => {
+        const calls: Call[] = [];
+        const vcs = stubVcs(
+            {
+                findPrForBranch: async () => null,
+                findPrForIssueId: async () => ({ number: 181 }),
+            },
+            calls,
+        );
+        const n = await discoverPrNumber(vcs, "por-250-foo", { linearId: "POR-250" });
         expect(n).toBe(181);
-        expect(captured).toHaveLength(2);
-        expect(captured[1]).toEqual([
-            "gh", "pr", "list",
-            "--state", "open",
-            "--search", "POR-250",
-            "--json", "number",
-            "--limit", "1",
+        expect(calls).toEqual([
+            { method: "findPrForBranch", arg: "por-250-foo" },
+            { method: "findPrForIssueId", arg: "POR-250" },
         ]);
     });
 
-    test("does NOT call fallback when branch probe succeeds", async () => {
-        const captured: string[][] = [];
-        const fakeSpawn = async (cmd: string[]) => {
-            captured.push(cmd);
-            return { exitCode: 0, stdout: "42\n" };
-        };
-        await discoverPrNumber("por-233-foo", "/repo", {
-            linearId: "POR-233",
-            spawn: fakeSpawn,
+    test("returns null when both probes return null", async () => {
+        const vcs = stubVcs({
+            findPrForBranch: async () => null,
+            findPrForIssueId: async () => null,
         });
-        // Branch probe returned a result — no second call needed.
-        expect(captured).toHaveLength(1);
-    });
-
-    test("returns null when both probes return empty", async () => {
-        const captured: string[][] = [];
-        const fakeSpawn = async (cmd: string[]) => {
-            captured.push(cmd);
-            // Branch probe: null (empty array); fallback: empty list
-            return cmd.includes("repos/{owner}/{repo}/pulls")
-                ? { exitCode: 0, stdout: "null\n" }
-                : { exitCode: 0, stdout: "[]" };
-        };
-        const n = await discoverPrNumber("por-233-foo", "/repo", {
-            linearId: "POR-233",
-            spawn: fakeSpawn,
-        });
-        expect(n).toBeNull();
+        expect(
+            await discoverPrNumber(vcs, "por-233-foo", { linearId: "POR-233" }),
+        ).toBeNull();
     });
 });

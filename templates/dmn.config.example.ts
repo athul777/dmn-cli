@@ -73,6 +73,11 @@ const config: DmnConfig = {
     // can hand-edit. Wired up by a later issue.
     template: "render",
 
+    // VCS provider behind PR / branch / review operations. GitHub is the
+    // only implemented backend today; `gitlab` and `gitea` are reserved
+    // placeholders for future providers. Omit to default to `{ type: "github" }`.
+    vcs: { type: "github" },
+
     // Optional overrides. Default filenames are `.dmn-status.json` and
     // `.dmn-review-verdict` — change only if they clash with files your
     // project already uses at the worktree root.
