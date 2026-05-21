@@ -8,7 +8,8 @@
         "types": ["bun"],
         "noEmit": true,
         "allowImportingTsExtensions": true,
-        "verbatimModuleSyntax": true
+        "verbatimModuleSyntax": true,
+        "jsx": "react-jsx"
     },
     "include": [
         "src/**/*"
