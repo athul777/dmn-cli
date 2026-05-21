@@ -25,6 +25,18 @@ const config: DmnConfig = {
     template: "render",
 
     vcs: { type: "github" },
+
+    tracker: {
+        type: "linear",
+        statusMap: {
+            queued: "Queued",
+            in_progress: "In Progress",
+            in_review: "In Review",
+            done: "Done",
+            canceled: "Canceled",
+            needs_human: "Todo",
+        },
+    },
 };
 
 export default config;

@@ -4,17 +4,6 @@ import { join } from "node:path";
 import { getConfig, loadConfig } from "./config.ts";
 import { init } from "./init.ts";
 import { extractFilesToModify, formatLintReport, lintIssue, type LintReport } from "./lint.ts";
-import {
-    applyLabel,
-    ensureLabels,
-    flipStatus,
-    getIssueByIdentifier,
-    type IssueRef,
-    type LinearClient,
-    postComment,
-    postProjectUpdate,
-    removeLabel,
-} from "./linear.ts";
 import { getDefaultLogsRoot, logPath, notify } from "./notifier.ts";
 import { pickNext } from "./scheduler.ts";
 import {
@@ -26,11 +15,10 @@ import {
 } from "./spawner.ts";
 import { createExecutor } from "./executor/index.ts";
 import type { AgentExecutor } from "./executor/types.ts";
-import {
-    buildSnapshot,
-    fetchProjectIssues,
-    type Snapshot,
-} from "./snapshot.ts";
+import { buildSnapshot, type Snapshot } from "./snapshot.ts";
+import { loadTracker } from "./tracker/index.ts";
+import { LinearTrackerProvider } from "./tracker/linear.ts";
+import type { Issue, TrackerProvider } from "./tracker/types.ts";
 import {
     type ActiveRun,
     archiveRun,
@@ -73,16 +61,6 @@ import {
     parseSkillFile,
 } from "./skills/parser.ts";
 import type { Skill } from "./skills/types.ts";
-
-function orchestratorLabels(): string[] {
-    const p = getConfig().labelPrefix;
-    return [
-        `${p}/in-phase-run`,
-        `${p}/needs-human`,
-        `${p}/halt`,
-        `${p}/auto-discovered-bug`,
-    ];
-}
 
 function inPhaseRunLabel(): string {
     return `${getConfig().labelPrefix}/in-phase-run`;
@@ -227,44 +205,11 @@ async function fetchLinearIssueBody(id: string): Promise<string> {
 async function fetchProjectQueuedTaskIds(projectId: string): Promise<string[]> {
     const token = resolveLinearToken();
     if (!token) throw new Error("LINEAR_API_TOKEN (or LINEAR_API_KEY) is not set");
-    const query =
-        "query ProjectIssues($projectId: String!) { project(id: $projectId) { issues { nodes { identifier state { name } } } } }";
-    const res = await fetch("https://api.linear.app/graphql", {
-        method: "POST",
-        headers: {
-            "Content-Type": "application/json",
-            "Authorization": token,
-        },
-        body: JSON.stringify({ query, variables: { projectId } }),
-    });
-    if (!res.ok) {
-        throw new Error(
-            `Linear API HTTP ${res.status}: ${await res.text()}`,
-        );
-    }
-    const json = await res.json() as {
-        data?: {
-            project?: {
-                issues?: {
-                    nodes?: Array<
-                        { identifier: string; state: { name: string } }
-                    >;
-                };
-            };
-        };
-        errors?: Array<{ message: string }>;
-    };
-    if (json.errors && json.errors.length > 0) {
-        throw new Error(
-            `Linear GraphQL errors: ${
-                json.errors.map((e) => e.message).join("; ")
-            }`,
-        );
-    }
-    const nodes = json.data?.project?.issues?.nodes ?? [];
-    return nodes
-        .filter((n) => n.state.name === "Queued" || n.state.name === "Todo")
-        .map((n) => n.identifier);
+    const tracker = loadTracker(getConfig(), { apiKey: token });
+    const issues = await tracker.listProjectIssues(projectId);
+    return issues
+        .filter((i) => i.status === "queued" || i.status === "needs_human")
+        .map((i) => i.id);
 }
 
 async function preflightLintTaskIds(
@@ -406,20 +351,20 @@ async function executeRunLive(taskIds: string[]): Promise<number> {
     const ctx = await prepareRunContext();
     if (!ctx.ok) return ctx.exitCode;
 
-    const issueRefs: Map<string, IssueRef> = new Map();
+    const issueRefs: Map<string, Issue> = new Map();
     for (const id of taskIds) {
         try {
-            const ref = await getIssueByIdentifier(ctx.linear, id);
-            if (ref.stateName !== "Queued") {
+            const ref = await ctx.tracker.getIssue(id);
+            if (ref.status !== "queued") {
                 console.error(
-                    `error: ${id} is in state '${ref.stateName}'; only 'Queued' tasks can be run.`,
+                    `error: ${id} is in state '${ref.status}'; only 'queued' tasks can be run.`,
                 );
                 return 1;
             }
             issueRefs.set(id, ref);
         } catch (e) {
             console.error(
-                `error: could not resolve ${id} from Linear: ${
+                `error: could not resolve ${id} from tracker: ${
                     (e as Error).message
                 }`,
             );
@@ -467,12 +412,12 @@ async function executeRunLive(taskIds: string[]): Promise<number> {
         repoRoot: ctx.repoRoot,
         ghToken: ctx.ghToken,
         linearApiKey: ctx.linearApiKey,
-        linear: ctx.linear,
+        tracker: ctx.tracker,
         executor: ctx.executor,
         vcs: ctx.vcs,
     });
 
-    return await finalizeRun({ run, result, projectId: null, linear: ctx.linear, issueRefs });
+    return await finalizeRun({ run, result, projectId: null, tracker: ctx.tracker, issueRefs });
 }
 
 /**
@@ -491,7 +436,7 @@ async function executePhaseRunLive(projectId: string): Promise<number> {
 
     let projectIssues;
     try {
-        projectIssues = await fetchProjectIssues(ctx.linear, projectId);
+        projectIssues = await ctx.tracker.listProjectIssues(projectId);
     } catch (e) {
         console.error(
             `error: could not fetch project ${projectId}: ${
@@ -513,58 +458,50 @@ async function executePhaseRunLive(projectId: string): Promise<number> {
 
     if (snapshot.tasks.length === 0) {
         console.log(
-            "no Todo or Queued issues in project; nothing to run.",
+            "no actionable issues in project; nothing to run.",
         );
         return 0;
     }
 
-    const issueRefs: Map<string, IssueRef> = new Map();
-    let teamId: string | null = null;
+    // Build issueRefs directly from the tracker's listProjectIssues payload
+    // — those Issue records already contain everything we need (id, title,
+    // status, blockers, labels). Pre-POR-201 we re-fetched each task via
+    // getIssueByIdentifier to grab the Linear-specific teamId for the
+    // ensureLabels pre-creation step; addLabel now lazily creates the label
+    // on first use, so the extra round-trip is no longer required.
+    const issueRefs: Map<string, Issue> = new Map();
     for (const t of snapshot.tasks) {
-        try {
-            const ref = await getIssueByIdentifier(ctx.linear, t.id);
-            issueRefs.set(t.id, ref);
-            teamId = ref.teamId;
-        } catch (e) {
+        const fromList = projectIssues.find((i) => i.id === t.id);
+        if (!fromList) {
             console.error(
-                `error: could not resolve ${t.id} from Linear: ${
-                    (e as Error).message
-                }`,
+                `error: ${t.id} present in snapshot but missing from tracker.listProjectIssues output (race condition?).`,
             );
             return 1;
         }
-    }
-    if (teamId === null) {
-        console.error("error: could not determine team id from snapshot.");
-        return 1;
-    }
-
-    try {
-        await ensureLabels(ctx.linear, teamId, orchestratorLabels());
-    } catch (e) {
-        console.error(
-            `warning: could not auto-create orchestrator labels: ${
-                (e as Error).message
-            }`,
-        );
+        issueRefs.set(t.id, fromList);
     }
 
     for (const t of snapshot.tasks) {
         const issue = issueRefs.get(t.id)!;
-        if (issue.stateName === "Todo") {
+        // Pre-POR-201 this read "if Linear state == 'Todo' then flip to
+        // 'Queued'". Canonical model: any "ready but not yet picked up"
+        // issue lives in `needs_human` (the statusMap entry that captures
+        // Linear's "Todo"). Flip those to `queued` so the rest of the loop
+        // can use a single executable state.
+        if (issue.status === "needs_human") {
             try {
-                await flipStatus(ctx.linear, issue, "Queued");
-                issue.stateName = "Queued";
+                await ctx.tracker.transitionStatus(t.id, "queued");
+                issue.status = "queued";
             } catch (e) {
                 console.error(
-                    `warning: could not flip ${t.id} to Queued: ${
+                    `warning: could not flip ${t.id} to queued: ${
                         (e as Error).message
                     }`,
                 );
             }
         }
         try {
-            await applyLabel(ctx.linear, issue, inPhaseRunLabel());
+            await ctx.tracker.addLabel(t.id, inPhaseRunLabel());
         } catch (e) {
             console.error(
                 `warning: could not apply ${inPhaseRunLabel()} to ${t.id}: ${
@@ -578,8 +515,8 @@ async function executePhaseRunLive(projectId: string): Promise<number> {
     const tasks: Task[] = snapshot.tasks.map((s) => ({
         id: s.id,
         slug: deriveSlug(issueRefs.get(s.id)!),
-        // "In Review" at snapshot time → only the review step needs to run
-        status: s.originalState === "In Review" ? "needs_review" : "queued",
+        // in_review at snapshot time → only the review step needs to run
+        status: s.originalState === "in_review" ? "needs_review" : "queued",
         linear_blocked_by: [...s.linear_blocked_by],
         files_to_modify: [...s.files_to_modify],
         attempts: 0,
@@ -616,7 +553,7 @@ async function executePhaseRunLive(projectId: string): Promise<number> {
         repoRoot: ctx.repoRoot,
         ghToken: ctx.ghToken,
         linearApiKey: ctx.linearApiKey,
-        linear: ctx.linear,
+        tracker: ctx.tracker,
         executor: ctx.executor,
         vcs: ctx.vcs,
         projectId,
@@ -626,7 +563,7 @@ async function executePhaseRunLive(projectId: string): Promise<number> {
         run,
         result,
         projectId,
-        linear: ctx.linear,
+        tracker: ctx.tracker,
         issueRefs,
     });
 }
@@ -639,7 +576,8 @@ type RunContext = {
     phaseBranch: string;
     ghToken: string;
     linearApiKey: string | undefined;
-    linear: LinearClient;
+    /** Issue-tracker provider built from DmnConfig.tracker + process env. */
+    tracker: TrackerProvider;
     /** Agent CLI executor built from DmnConfig.executor + process env. */
     executor: AgentExecutor;
     /** VCS provider (GitHub today; GitLab/Gitea later) for PR operations. */
@@ -707,6 +645,7 @@ async function prepareRunContext(): Promise<RunContext | RunContextErr> {
         openaiApiKey,
     });
     const vcs = createVcsProvider(getConfig().vcs ?? { type: "github" }, { cwd: repoRoot });
+    const tracker = loadTracker(getConfig(), { apiKey: linearToken });
 
     return {
         ok: true,
@@ -714,7 +653,7 @@ async function prepareRunContext(): Promise<RunContext | RunContextErr> {
         phaseBranch,
         ghToken,
         linearApiKey,
-        linear: { token: linearToken },
+        tracker,
         executor,
         vcs,
     };
@@ -722,18 +661,18 @@ async function prepareRunContext(): Promise<RunContext | RunContextErr> {
 
 type RunLoopArgs = {
     run: ActiveRun;
-    issueRefs: Map<string, IssueRef>;
+    issueRefs: Map<string, Issue>;
     preSatisfied: Set<string>;
     repoRoot: string;
     ghToken: string;
     linearApiKey: string | undefined;
-    linear: LinearClient;
+    tracker: TrackerProvider;
     /** Agent CLI executor built once per run from the resolved DmnConfig + env. */
     executor: AgentExecutor;
     /** VCS provider built once per run from the resolved DmnConfig + env. */
     vcs: VcsProvider;
-    /** When set, the run loop re-checks the Linear project after each done task
-     *  and adds any newly Queued issues (dynamically spawned by agents). */
+    /** When set, the run loop re-checks the tracker project after each done task
+     *  and adds any newly queued issues (dynamically spawned by agents). */
     projectId?: string;
 };
 
@@ -752,7 +691,7 @@ type RunLoopResult = {
  * naturally because halt does not kill containers.
  */
 async function runLoop(args: RunLoopArgs): Promise<RunLoopResult> {
-    const { run, issueRefs, preSatisfied, linear } = args;
+    const { run, issueRefs, preSatisfied, tracker } = args;
     while (true) {
         if (await detectExternalHalt(run.run_id)) {
             console.log(
@@ -765,10 +704,10 @@ async function runLoop(args: RunLoopArgs): Promise<RunLoopResult> {
         const issue = issueRefs.get(next.id);
         if (!issue) {
             console.error(
-                `[${next.id}] no IssueRef in memory; marking needs_human and continuing.`,
+                `[${next.id}] no issue record in memory; marking needs_human and continuing.`,
             );
             next.status = "needs_human";
-            next.last_error = "missing IssueRef at scheduling time";
+            next.last_error = "missing issue record at scheduling time";
             await writeActiveRun(run);
             continue;
         }
@@ -779,23 +718,24 @@ async function runLoop(args: RunLoopArgs): Promise<RunLoopResult> {
             repoRoot: args.repoRoot,
             ghToken: args.ghToken,
             linearApiKey: args.linearApiKey,
-            linear,
+            tracker,
             executor: args.executor,
             vcs: args.vcs,
         });
         if (result.result === "done") {
             next.status = "done";
             await writeActiveRun(run);
-            // After each successful task, re-check Linear for tasks dynamically
-            // spawned by agents (e.g., an implement agent creates a new issue
-            // mid-run). Also refreshes blockers on existing queued tasks so new
-            // blocking relationships (e.g., task 3.5 now blocks task 4) take effect.
+            // After each successful task, re-check the tracker for tasks
+            // dynamically spawned by agents (e.g., an implement agent creates
+            // a new issue mid-run). Also refreshes blockers on existing queued
+            // tasks so new blocking relationships (e.g., task 3.5 now blocks
+            // task 4) take effect.
             if (args.projectId) {
                 await discoverDynamicTasks({
                     run,
                     preSatisfied,
                     projectId: args.projectId,
-                    linear,
+                    tracker,
                     issueRefs,
                 });
             }
@@ -805,7 +745,7 @@ async function runLoop(args: RunLoopArgs): Promise<RunLoopResult> {
                 await escalateNeedsHuman({
                     task: next,
                     issue,
-                    linear,
+                    tracker,
                     failure: result.failure,
                 });
             }
@@ -815,26 +755,26 @@ async function runLoop(args: RunLoopArgs): Promise<RunLoopResult> {
 }
 
 /**
- * Re-fetch the Linear project after a task completes and reconcile any newly
- * Queued issues into the active run. Agents may create new issues during
+ * Re-fetch the tracker project after a task completes and reconcile any newly
+ * queued issues into the active run. Agents may create new issues during
  * implementation (e.g., task 3 spawns task 3.5). This function:
- *   1. Adds new Queued issues to run.tasks (they may block or be blocked by
+ *   1. Adds new `queued` issues to run.tasks (they may block or be blocked by
  *      existing tasks).
  *   2. Refreshes linear_blocked_by for all existing queued tasks (so a newly
  *      created blocker relationship is visible to the scheduler immediately).
- *   3. Adds newly Done issues to preSatisfied.
+ *   3. Adds newly `done` / `canceled` issues to preSatisfied.
  */
 async function discoverDynamicTasks(args: {
     run: ActiveRun;
     preSatisfied: Set<string>;
     projectId: string;
-    linear: LinearClient;
-    issueRefs: Map<string, IssueRef>;
+    tracker: TrackerProvider;
+    issueRefs: Map<string, Issue>;
 }): Promise<void> {
-    const { run, preSatisfied, projectId, linear, issueRefs } = args;
-    let freshIssues: Awaited<ReturnType<typeof fetchProjectIssues>>;
+    const { run, preSatisfied, projectId, tracker, issueRefs } = args;
+    let freshIssues: Issue[];
     try {
-        freshIssues = await fetchProjectIssues(linear, projectId);
+        freshIssues = await tracker.listProjectIssues(projectId);
     } catch (e) {
         console.error(`[run] dynamic-task refresh failed: ${(e as Error).message}; continuing`);
         return;
@@ -844,39 +784,32 @@ async function discoverDynamicTasks(args: {
     let discovered = 0;
 
     for (const issue of freshIssues) {
-        // Add newly Done or Canceled issues to preSatisfied — both are terminal
-        // states that will never produce work, so they satisfy blockers.
-        if ((issue.stateName === "Done" || issue.stateName === "Canceled") && !preSatisfied.has(issue.identifier) && !existingIds.has(issue.identifier)) {
-            preSatisfied.add(issue.identifier);
+        // Add newly done or canceled issues to preSatisfied — both are terminal
+        // canonical states that will never produce work, so they satisfy blockers.
+        if ((issue.status === "done" || issue.status === "canceled") && !preSatisfied.has(issue.id) && !existingIds.has(issue.id)) {
+            preSatisfied.add(issue.id);
         }
 
         // Refresh blockers for tasks still in the queue — picks up new blocking
         // relationships created by agents during the run.
-        const existing = run.tasks.find((t) => t.id === issue.identifier);
+        const existing = run.tasks.find((t) => t.id === issue.id);
         if (existing && (existing.status === "queued" || existing.status === "needs_review")) {
-            existing.linear_blocked_by = [...issue.blockedBy];
+            existing.linear_blocked_by = [...issue.blockers];
         }
 
-        // Add brand-new Queued tasks (dynamically spawned by an agent).
+        // Add brand-new queued tasks (dynamically spawned by an agent).
         if (
-            issue.stateName === "Queued" &&
-            !existingIds.has(issue.identifier) &&
-            !preSatisfied.has(issue.identifier)
+            issue.status === "queued" &&
+            !existingIds.has(issue.id) &&
+            !preSatisfied.has(issue.id)
         ) {
-            let ref: IssueRef;
-            try {
-                ref = await getIssueByIdentifier(linear, issue.identifier);
-            } catch (e) {
-                console.error(`[run] could not resolve new task ${issue.identifier}: ${(e as Error).message}`);
-                continue;
-            }
-            issueRefs.set(issue.identifier, ref);
+            issueRefs.set(issue.id, issue);
             run.tasks.push({
-                id: issue.identifier,
-                slug: deriveSlug(ref),
+                id: issue.id,
+                slug: deriveSlug(issue),
                 status: "queued",
-                linear_blocked_by: [...issue.blockedBy],
-                files_to_modify: extractFilesToModify(issue.description ?? ""),
+                linear_blocked_by: [...issue.blockers],
+                files_to_modify: extractFilesToModify(issue.description),
                 attempts: 0,
                 last_exit_code: null,
                 added_at: new Date().toISOString(),
@@ -884,9 +817,9 @@ async function discoverDynamicTasks(args: {
                 container_id: null,
                 last_error: null,
             });
-            existingIds.add(issue.identifier);
+            existingIds.add(issue.id);
             discovered++;
-            console.log(`[run] discovered dynamically spawned task: ${issue.identifier} "${issue.title}"`);
+            console.log(`[run] discovered dynamically spawned task: ${issue.id} "${issue.title}"`);
         }
     }
 
@@ -912,8 +845,8 @@ type FinalizeArgs = {
     run: ActiveRun;
     result: RunLoopResult;
     projectId: string | null;
-    linear: LinearClient;
-    issueRefs: Map<string, IssueRef>;
+    tracker: TrackerProvider;
+    issueRefs: Map<string, Issue>;
 };
 
 /**
@@ -925,7 +858,7 @@ type FinalizeArgs = {
  * runs once per orchestrator process invocation.
  */
 async function finalizeRun(args: FinalizeArgs): Promise<number> {
-    const { run, result, projectId, linear, issueRefs } = args;
+    const { run, result, projectId, tracker, issueRefs } = args;
     run.ended_at = new Date().toISOString();
     const doneCount = run.tasks.filter((t) => t.status === "done").length;
     const failedCount = run.tasks.filter(
@@ -945,7 +878,7 @@ async function finalizeRun(args: FinalizeArgs): Promise<number> {
             const issue = issueRefs.get(t.id);
             if (!issue) continue;
             try {
-                await removeLabel(linear, issue, inPhaseRunLabel());
+                await tracker.removeLabel(issue.id, inPhaseRunLabel());
             } catch (e) {
                 console.error(
                     `warning: could not remove ${inPhaseRunLabel()} from ${t.id}: ${
@@ -954,18 +887,23 @@ async function finalizeRun(args: FinalizeArgs): Promise<number> {
                 );
             }
         }
-        try {
-            await postProjectUpdate(
-                linear,
-                projectId,
-                formatPhaseUpdateBody(run, doneCount, failedCount, queuedCount),
-            );
-        } catch (e) {
-            console.error(
-                `warning: could not post Linear project update: ${
-                    (e as Error).message
-                }`,
-            );
+        // postProjectUpdate is a Linear-specific concept; the TrackerProvider
+        // interface doesn't surface it. Narrow on the discriminant and skip
+        // for trackers that don't support it. Future providers (local/Jira/
+        // …) can grow their own equivalent without breaking this seam.
+        if (tracker instanceof LinearTrackerProvider) {
+            try {
+                await tracker.postProjectUpdate(
+                    projectId,
+                    formatPhaseUpdateBody(run, doneCount, failedCount, queuedCount),
+                );
+            } catch (e) {
+                console.error(
+                    `warning: could not post tracker project update: ${
+                        (e as Error).message
+                    }`,
+                );
+            }
         }
     }
 
@@ -1044,12 +982,12 @@ function formatPhaseUpdateBody(
 
 type ExecuteTaskArgs = {
     task: Task;
-    issue: IssueRef;
+    issue: Issue;
     run: ActiveRun;
     repoRoot: string;
     ghToken: string;
     linearApiKey: string | undefined;
-    linear: LinearClient;
+    tracker: TrackerProvider;
     /** Agent CLI executor (claude-code today; codex/aider/… tomorrow).
      *  Built once per runLoop in prepareRunContext and threaded down to
      *  the spawn call so a single config decides the executor for every
@@ -1098,17 +1036,17 @@ type TaskResult =
  * 3-strike escalation.
  */
 async function executeTask(args: ExecuteTaskArgs): Promise<TaskResult> {
-    const { task, issue, run, linear } = args;
+    const { task, issue, run, tracker } = args;
     // Capture before overwriting — "needs_review" means the issue was already
-    // "In Review" at snapshot time: implement is done, only review needs to run.
+    // in_review at snapshot time: implement is done, only review needs to run.
     const skipImplement = task.status === "needs_review";
     task.status = "in_progress";
     await writeActiveRun(run);
     try {
-        await flipStatus(linear, issue, "In Progress");
+        await tracker.transitionStatus(issue.id, "in_progress");
     } catch (e) {
         console.error(
-            `[${task.id}] warning: could not flip Linear status to In Progress: ${
+            `[${task.id}] warning: could not flip tracker status to in_progress: ${
                 (e as Error).message
             }`,
         );
@@ -1375,8 +1313,8 @@ async function detectExternalKill(task: Task): Promise<boolean> {
 async function escalateNeedsHuman(
     args: {
         task: Task;
-        issue: IssueRef;
-        linear: LinearClient;
+        issue: Issue;
+        tracker: TrackerProvider;
         // Operator-initiated kills are handled by the runLoop directly —
         // they're not "failures" the orchestrator needs to escalate on the
         // operator's behalf. Narrowing the type here makes that contract
@@ -1384,7 +1322,7 @@ async function escalateNeedsHuman(
         failure: Exclude<TaskFailure, { kind: "killed" }>;
     },
 ): Promise<void> {
-    const { task, issue, linear, failure } = args;
+    const { task, issue, tracker, failure } = args;
     const stepSuffix = "step" in failure && failure.step ? ` on step '${failure.step}'` : "";
     const reasonLine = failure.kind === "strikes"
         ? `after ${failure.strikes} persistent failures${stepSuffix} (strike limit)`
@@ -1396,18 +1334,18 @@ async function escalateNeedsHuman(
     const errorBody = `dmn gave up on ${task.id} ${reasonLine}.\n\n` +
         `Last error:\n${task.last_error ?? "(no error captured)"}\n\n` +
         `Inspect logs in \`${getDefaultLogsRoot()}/\` and the worktree at \`.worktrees/${task.slug}\`. ` +
-        `Once fixed, flip the issue back to Queued and re-run \`dmn run ${task.id}\`.`;
+        `Once fixed, flip the issue back to queued and re-run \`dmn run ${task.id}\`.`;
     try {
-        await flipStatus(linear, issue, "Todo");
+        await tracker.transitionStatus(issue.id, "needs_human");
     } catch (e) {
         console.error(
-            `[${task.id}] warning: failed to flip Linear status to Todo: ${
+            `[${task.id}] warning: failed to flip tracker status to needs_human: ${
                 (e as Error).message
             }`,
         );
     }
     try {
-        await applyLabel(linear, issue, needsHumanLabel());
+        await tracker.addLabel(issue.id, needsHumanLabel());
     } catch (e) {
         console.error(
             `[${task.id}] warning: failed to apply ${needsHumanLabel()} label: ${
@@ -1416,10 +1354,10 @@ async function escalateNeedsHuman(
         );
     }
     try {
-        await postComment(linear, issue, errorBody);
+        await tracker.postComment(issue.id, errorBody);
     } catch (e) {
         console.error(
-            `[${task.id}] warning: failed to post Linear comment: ${
+            `[${task.id}] warning: failed to post tracker comment: ${
                 (e as Error).message
             }`,
         );
@@ -1478,7 +1416,7 @@ function generateRunId(): string {
     return `run-${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}-${pad(d.getUTCHours())}-${pad(d.getUTCMinutes())}`;
 }
 
-function deriveSlug(issue: IssueRef): string {
+function deriveSlug(issue: Issue): string {
     // Naming convention: `<id-lc>-<short-desc>`. Strip non-alphanumerics
     // from the title, lower-case, and cap length so the resulting branch
     // name is git/docker-safe.
@@ -1489,7 +1427,7 @@ function deriveSlug(issue: IssueRef): string {
         .split("-")
         .slice(0, 6)
         .join("-");
-    return `${issue.identifier.toLowerCase()}-${titleSlug}`;
+    return `${issue.id.toLowerCase()}-${titleSlug}`;
 }
 
 function sleep(ms: number): Promise<void> {
