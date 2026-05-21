@@ -10,6 +10,15 @@
 # under `.claude/commands/<name>.md` inside the worktree (see
 # `dmn init` and `templates/agents/claude-code/`).
 #
+# v1 caveat: `agent_executor` and `prompt_template` are parsed and
+# validated but not dispatched on — the container entrypoint still
+# selects the prompt by step success_criteria (implement vs review)
+# and the AgentExecutor binding is set at the CLI layer, not per-step.
+# Writing a workflow that names a different prompt or executor will
+# parse cleanly but quietly fall back to the bundled implement/review
+# behavior. POR-209 (AgentExecutor) and a future prompt-dispatch issue
+# turn these fields into real wiring.
+#
 # Customising: copy this file into `<consumer-repo>/.dmn/workflows/`
 # and edit. The user copy takes precedence over this bundled one.
 

@@ -177,22 +177,10 @@ export async function executeWorkflow(
             stepIdx = target;
             continue;
         }
-        // ok — collect declared outputs and advance.
-        const collected = await collectStepOutputs(step, deps);
-        if (collected.kind === "transient") {
-            // Discovery transient — retry the step without burning a strike.
-            // We do this by not advancing stepIdx; loop continues, runs the
-            // step again. Implementation note: this can't infinite-loop
-            // because the step's transient retry counter would tick.
-            lastError = collected.error;
-            // To avoid wedging here, we treat this as a transient at the
-            // workflow level: sleep + retry the step.
-            await sleep(baseBackoff);
-            continue;
-        }
-        Object.assign(outputs, collected.outputs);
-        if (deps.onOutputs && Object.keys(collected.outputs).length > 0) {
-            await deps.onOutputs(collected.outputs);
+        // ok — apply outputs collected inside runStepWithRetry and advance.
+        Object.assign(outputs, stepResult.outputs);
+        if (deps.onOutputs && Object.keys(stepResult.outputs).length > 0) {
+            await deps.onOutputs(stepResult.outputs);
         }
         stepIdx++;
     }
@@ -201,7 +189,7 @@ export async function executeWorkflow(
 }
 
 type StepWithRetryResult =
-    | { kind: "ok"; verdict?: "approved" | "changes_needed" | null }
+    | { kind: "ok"; verdict?: "approved" | "changes_needed" | null; outputs: WorkflowOutputs }
     | { kind: "changes_needed"; lastError?: string }
     | { kind: "exhausted"; failure: WorkflowFailure; lastError?: string }
     | { kind: "killed" };
@@ -243,7 +231,18 @@ async function runStepWithRetry(args: {
             if (step.success_criteria === "review_verdict_approved" && r.verdict === "changes_needed") {
                 return { kind: "changes_needed", lastError: r.error };
             }
-            return { kind: "ok", verdict: r.verdict ?? null };
+            // Output collection participates in the step's transient retry
+            // budget — a flaky `discoverPr` (e.g., GitHub rate-limit landing
+            // a null after the inner-retry exhausts) must not loop forever.
+            const collected = await collectStepOutputs(step, deps);
+            if (collected.kind === "ok") {
+                return { kind: "ok", verdict: r.verdict ?? null, outputs: collected.outputs };
+            }
+            lastError = collected.error;
+            transientRetries++;
+            if (transientRetries > step.retry_policy.max_transient_retries) break;
+            await sleep(baseBackoff * Math.pow(2, transientRetries - 1));
+            continue;
         }
         lastError = r.error;
         if (r.outcome === "transient") {

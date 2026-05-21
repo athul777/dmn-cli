@@ -137,6 +137,43 @@ describe("executeWorkflow — output passing", () => {
         expect(attempts).toBeGreaterThanOrEqual(2);
         expect(discoverCalls).toBeGreaterThanOrEqual(2);
     });
+
+    test("pr_number discovery that never returns escalates as transient (bounded by step budget)", async () => {
+        // Regression for the unbounded-retry bug: when discoverPr always
+        // returns null, the executor must exhaust the step's transient
+        // budget and escalate, not spin forever.
+        const wf = workflow();
+        wf.steps[0].retry_policy.max_transient_retries = 2;
+        let attempts = 0;
+        let discoverCalls = 0;
+        const runStep: StepRunner = async ({ step }) => {
+            if (step.name === "implement") attempts++;
+            return { outcome: "ok" };
+        };
+        const result = await executeWorkflow({
+            workflow: wf,
+            linearId: "POR-9",
+            deps: {
+                runStep,
+                discoverPr: async () => {
+                    discoverCalls++;
+                    return null;
+                },
+                sleep: noSleep,
+            },
+        });
+        expect(result.result).toBe("needs_human");
+        if (result.result === "needs_human") {
+            expect(result.failure.kind).toBe("transient");
+            if (result.failure.kind === "transient") {
+                expect(result.failure.step).toBe("implement");
+                expect(result.failure.transientRetries).toBe(3);
+            }
+        }
+        // initial + 2 retries on the step itself
+        expect(attempts).toBe(3);
+        expect(discoverCalls).toBe(3);
+    });
 });
 
 describe("executeWorkflow — retry policy", () => {
