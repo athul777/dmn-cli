@@ -31,3 +31,40 @@ dmn init                       # render .claude/commands/{implement,review}-cont
 dmn run --dry-run POR-123      # preview the spawn without containers
 dmn run POR-123                # real run: spawn implement → review → merge
 ```
+
+## Runner images
+
+The orchestrator spawns each task inside a runner container. Pull the
+prebuilt base images from GHCR — they bake in Ubuntu, Node 22, Bun, gh,
+Playwright + chromium, and (per executor) the Claude Code or Codex CLI.
+
+```bash
+docker pull ghcr.io/athul777/dmn-runner-base-claude:latest
+# or, pin a version:
+docker pull ghcr.io/athul777/dmn-runner-base-claude:v0.1
+```
+
+Consumer runner Dockerfiles then `FROM` the pinned image:
+
+```dockerfile
+FROM ghcr.io/athul777/dmn-runner-base-claude:v0.1
+# project-specific tooling here
+```
+
+If GHCR is unreachable, build locally instead — same Dockerfiles, just
+slower the first time (the common layer alone is ~5–10 min, ~2.0 GB):
+
+```bash
+docker build -t dmn-runner-common dmn-runner-common/
+docker build -t dmn-runner-base-claude dmn-runner-base-claude/
+```
+
+Publishing is handled by `scripts/publish-runner-images.sh <version>`.
+The script builds all three images for `linux/amd64` + `linux/arm64`
+with `docker buildx` and pushes them to GHCR. Authenticate first with a
+GitHub PAT carrying the `write:packages` scope:
+
+```bash
+echo "$GHCR_TOKEN" | docker login ghcr.io -u athul777 --password-stdin
+scripts/publish-runner-images.sh v0.1
+```

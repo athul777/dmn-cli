@@ -27,8 +27,12 @@ new config / init / template suites).
 
 ```bash
 cd ~/Developer/projects/dmn
-docker build -t dmn-runner-common dmn-runner-common/
-docker build -t dmn-runner-base-claude dmn-runner-base-claude/
+# Pull the prebuilt base image from GHCR (preferred) — or build locally
+# from the Dockerfiles below as a fallback when GHCR is unreachable.
+docker pull ghcr.io/athul777/dmn-runner-base-claude:v0.1
+docker tag  ghcr.io/athul777/dmn-runner-base-claude:v0.1 dmn-runner-base-claude:latest
+# docker build -t dmn-runner-common dmn-runner-common/
+# docker build -t dmn-runner-base-claude dmn-runner-base-claude/
 
 cd ~/Developer/projects/portfolio/plexx
 dmn init                                 # no-op once POR-167 has rendered the templates
