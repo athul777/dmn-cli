@@ -92,6 +92,21 @@ function verdictFilename(): string {
     return getConfig().verdictFile ?? DEFAULT_VERDICT_FILE;
 }
 
+/**
+ * Resolve the `dmn` package version by reading `package.json` at runtime.
+ * Sourcing it from the package manifest (rather than a baked-in constant) keeps
+ * `dmn --version` aligned with whatever was published, with no extra release
+ * step. Independent of `loadConfig()` so `--version` works even when no
+ * `dmn.config.ts` is present.
+ */
+export async function versionText(): Promise<string> {
+    const pkgPath = join(import.meta.dir, "..", "package.json");
+    const pkg = JSON.parse(await fs.readFile(pkgPath, "utf-8")) as {
+        version: string;
+    };
+    return `dmn ${pkg.version}`;
+}
+
 function helpText(): string {
     const dirs = getDefaultStateDirs();
     return `dmn — autonomous Linear-driven orchestrator
@@ -2257,6 +2272,10 @@ function isSubcommand(name: string | undefined): name is SubcommandName {
 
 async function main(): Promise<number> {
     const argv = parseArgv(process.argv.slice(2));
+    if (argv.flags.has("--version") || argv.flags.has("-v")) {
+        console.log(await versionText());
+        return 0;
+    }
     try {
         await loadConfig();
     } catch (e) {

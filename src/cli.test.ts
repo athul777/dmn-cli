@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { promises as fs } from "node:fs";
+import { join } from "node:path";
 import { _setConfigForTests, type DmnConfig } from "./config.ts";
-import { buildDryRunDockerArgs } from "./cli.ts";
+import { buildDryRunDockerArgs, versionText } from "./cli.ts";
 
 const BASE_CONFIG: DmnConfig = {
     projectName: "plexx",
@@ -87,5 +89,41 @@ describe("buildDryRunDockerArgs", () => {
         expect(argv).toContain("GH_TOKEN=<gh-token>");
         expect(argv).toContain("LINEAR_API_KEY=<linear-api-key>");
         expect(argv).toContain("CLAUDE_CODE_OAUTH_TOKEN=<claude-code-oauth-token>");
+    });
+});
+
+describe("versionText", () => {
+    test("returns `dmn <version>` sourced from package.json", async () => {
+        const pkgPath = join(import.meta.dir, "..", "package.json");
+        const pkg = JSON.parse(await fs.readFile(pkgPath, "utf-8")) as {
+            version: string;
+        };
+        expect(await versionText()).toBe(`dmn ${pkg.version}`);
+    });
+});
+
+describe("dmn --version (subprocess)", () => {
+    const cliPath = join(import.meta.dir, "cli.ts");
+
+    test("`--version` prints `dmn <version>` and exits 0", async () => {
+        const proc = Bun.spawn(["bun", cliPath, "--version"], {
+            stdout: "pipe",
+            stderr: "pipe",
+        });
+        const stdout = await new Response(proc.stdout).text();
+        const exitCode = await proc.exited;
+        expect(exitCode).toBe(0);
+        expect(stdout.trim()).toMatch(/^dmn \d+\.\d+\.\d+/);
+    });
+
+    test("`-v` is an alias for `--version`", async () => {
+        const proc = Bun.spawn(["bun", cliPath, "-v"], {
+            stdout: "pipe",
+            stderr: "pipe",
+        });
+        const stdout = await new Response(proc.stdout).text();
+        const exitCode = await proc.exited;
+        expect(exitCode).toBe(0);
+        expect(stdout.trim()).toMatch(/^dmn \d+\.\d+\.\d+/);
     });
 });
