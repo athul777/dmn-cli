@@ -17,8 +17,8 @@ const config: DmnConfig = {
     linearTeamKey: "EX",
 
     // Docker image tag the runner container is built as for this
-    // project. Built by `dmn-runner-base` (POR-164) + your project's
-    // overlay; the orchestrator passes this name to `docker run`.
+    // project. Built by `dmn-runner-base-claude` (POR-209) + your
+    // project's overlay; the orchestrator passes this name to `docker run`.
     runnerImage: "example-runner",
 
     // Namespace for orchestrator-managed Linear labels. Yields
@@ -78,6 +78,12 @@ const config: DmnConfig = {
     // project already uses at the worktree root.
     // statusFile: ".dmn-status.json",
     // verdictFile: ".dmn-review-verdict",
+
+    // Optional executor selection. When unset, defaults to
+    // `{ type: "claude-code" }`. Set `model` / `effort` to override the
+    // claude CLI defaults. Add `imageName` only when you need to point
+    // at a custom-built variant of `dmn-runner-base-claude`.
+    // executor: { type: "claude-code", model: "claude-opus-4-7", effort: "max" },
 };
 
 export default config;

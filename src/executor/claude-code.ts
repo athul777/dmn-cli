@@ -1,0 +1,174 @@
+// ClaudeCodeExecutor — the AgentExecutor implementation for Anthropic's
+// `claude` CLI. Encapsulates the bits that used to be hardcoded across
+// spawner.ts and the runner entrypoint: ~/.claude.json seeding,
+// CLAUDE_CODE_OAUTH_TOKEN env, the dmn-runner-base-claude base image,
+// and the slash-command-based prompt contract (/implement-container,
+// /review-container).
+
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { AgentExecutor, ExecutorTaskArgs, ParseStatusArgs, RunResult } from "./types.ts";
+import { classifyOutcome, readReviewVerdict, readStatus } from "../watcher.ts";
+
+export const CLAUDE_CODE_BASE_IMAGE = "dmn-runner-base-claude";
+export const CLAUDE_CODE_TEMPLATE_PACK = "claude-code";
+
+export type ClaudeCodeExecutorOptions = {
+    /** Base image to docker-run when the project hasn't supplied a custom
+     *  overlay. Defaults to `dmn-runner-base-claude`. */
+    imageName?: string;
+    /** When set, forwarded as CLAUDE_CODE_OAUTH_TOKEN — primary auth path. */
+    claudeOauthToken?: string;
+    /** Absolute host path to ~/.claude.json (mounted at /tmp/claude-host-config.json:ro
+     *  and copied to /home/dmn/.claude.json by the entrypoint so claude has
+     *  a writable config). */
+    claudeConfigFile?: string;
+    /** Claude effort level, passed as CLAUDE_EFFORT env var. Defaults to
+     *  "max" inside the container if unset. */
+    effort?: string;
+    /** Claude model id to use. Defaults to whatever the entrypoint script
+     *  hardcodes if unset. */
+    model?: string;
+};
+
+export const DEFAULT_CLAUDE_CONFIG_FILE = join(homedir(), ".claude.json");
+
+export function createClaudeCodeExecutor(
+    opts: ClaudeCodeExecutorOptions = {},
+): AgentExecutor {
+    const imageName = opts.imageName ?? CLAUDE_CODE_BASE_IMAGE;
+    const claudeConfigFile = opts.claudeConfigFile ?? DEFAULT_CLAUDE_CONFIG_FILE;
+
+    return {
+        imageName,
+        templatePack: CLAUDE_CODE_TEMPLATE_PACK,
+        buildRunArgs(task: ExecutorTaskArgs): string[] {
+            return buildClaudeDockerRunArgs(task, {
+                claudeOauthToken: opts.claudeOauthToken,
+                claudeConfigFile,
+                effort: opts.effort,
+                model: opts.model,
+            });
+        },
+        async parseStatus(args: ParseStatusArgs): Promise<RunResult> {
+            const status = await readStatus(args.worktreeDir, args.statusFile);
+            const verdict = args.taskType === "review"
+                ? await readReviewVerdict(args.worktreeDir, args.verdictFile)
+                : null;
+            const outcome = classifyOutcome({ exitCode: args.exitCode, status });
+            return {
+                outcome,
+                status,
+                verdict,
+                error: status?.error ||
+                    (status === null
+                        ? `runner container exited ${args.exitCode} with no status file`
+                        : undefined),
+            };
+        },
+    };
+}
+
+type ClaudeRunArgs = {
+    claudeOauthToken?: string;
+    claudeConfigFile: string;
+    effort?: string;
+    model?: string;
+};
+
+/**
+ * Pure arg-builder. Returns the full `docker run ...` argv for a Claude
+ * Code container. Kept pure so tests assert mounts/env/port mapping
+ * without invoking docker.
+ */
+export function buildClaudeDockerRunArgs(
+    task: ExecutorTaskArgs,
+    opts: ClaudeRunArgs,
+): string[] {
+    const env: Record<string, string> = {
+        DMN_TASK_TYPE: task.taskType,
+        DMN_STATUS_FILE: task.statusFile,
+        DMN_VERDICT_FILE: task.verdictFile,
+        DMN_DEV_SERVERS_JSON: JSON.stringify(task.devServers),
+        GH_TOKEN: task.ghToken,
+    };
+    if (task.taskType === "implement") {
+        if (!task.linearId) {
+            throw new Error("linearId is required for implement tasks");
+        }
+        env.LINEAR_ID = task.linearId;
+    }
+    if (task.taskType === "review") {
+        if (task.prNumber === undefined) {
+            throw new Error("prNumber is required for review tasks");
+        }
+        env.PR_NUMBER = String(task.prNumber);
+    }
+    if (opts.claudeOauthToken) {
+        env.CLAUDE_CODE_OAUTH_TOKEN = opts.claudeOauthToken;
+    }
+    if (task.linearApiKey) {
+        env.LINEAR_API_KEY = task.linearApiKey;
+    }
+    if (opts.effort) {
+        env.CLAUDE_EFFORT = opts.effort;
+    }
+    if (opts.model) {
+        env.CLAUDE_MODEL = opts.model;
+    }
+
+    const cmd: string[] = [
+        "docker",
+        "run",
+        "--rm",
+        "--name",
+        task.containerName,
+        "-v",
+        `${task.worktreeDir}:/workspace`,
+        // Mount the repo root at the same absolute path so git worktree
+        // gitdir pointers (which embed host-absolute paths) resolve inside
+        // the container.
+        "-v",
+        `${task.repoRoot}:${task.repoRoot}`,
+        // Mount ~/.claude.json to a neutral read-only path; the entrypoint
+        // copies it to the real location before Claude starts so Claude
+        // Code gets a writable config file and doesn't hit EROFS.
+        "-v",
+        `${opts.claudeConfigFile}:/tmp/claude-host-config.json:ro`,
+        "-v",
+        `${task.bunCacheDir}:/home/dmn/.bun/install/cache`,
+    ];
+
+    if (task.taskType === "implement") {
+        if (task.devServers.length > 0) {
+            for (const ds of task.devServers) {
+                const port = ds.port ?? derivePortFromUrl(ds.url);
+                if (port !== null) {
+                    cmd.push("-p", `${port}:${port}`);
+                }
+            }
+        } else if (task.publishDevPort) {
+            cmd.push("-p", "5173:5173");
+        }
+    }
+
+    for (const [k, v] of Object.entries(env)) {
+        cmd.push("-e", `${k}=${v}`);
+    }
+
+    cmd.push(task.image);
+    return cmd;
+}
+
+function derivePortFromUrl(url: string): number | null {
+    try {
+        const parsed = new URL(url);
+        if (parsed.port) return parseInt(parsed.port, 10);
+        if (parsed.protocol === "http:") return 80;
+        if (parsed.protocol === "https:") return 443;
+        return null;
+    } catch {
+        return null;
+    }
+}
+

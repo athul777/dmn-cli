@@ -1,11 +1,14 @@
 # Example per-project runner Dockerfile. Copy this into your repo (e.g.
 # `.dmn-runner/Dockerfile`) and add only the tooling your project needs on
-# top of the universal layer.
+# top of the executor base layer.
+#
+# `dmn-runner-base-claude` is the default; swap it for `dmn-runner-base-codex`
+# (or any other future executor base) when you change DmnConfig.executor.type.
 #
 # Build:  docker build -t <project>-runner .dmn-runner/
 # Run:    handled by the dmn orchestrator; see dmn.config.ts → runnerImage.
 
-FROM dmn-runner-base
+FROM dmn-runner-base-claude
 
 # Switch to root just for the install layer; the base image's USER directive
 # resets to `dmn` for runtime.

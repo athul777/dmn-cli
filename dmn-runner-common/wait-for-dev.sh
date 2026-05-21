@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Polls the SvelteKit dev server until it returns 200, or aborts after timeout.
-# Used by the entrypoint before invoking claude on UI-touching tasks.
+# Polls the dev server until it returns 200, or aborts after timeout.
+# Used by the dispatcher before invoking an agent on UI-touching tasks.
 set -euo pipefail
 
 DEV_URL="${DEV_URL:-http://localhost:5173/}"

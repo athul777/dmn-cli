@@ -7,6 +7,7 @@
 import { promises as fs } from "node:fs";
 import { dirname, join } from "node:path";
 import { type DmnConfig, loadConfig } from "./config.ts";
+import { createExecutor } from "./executor/index.ts";
 
 type Argv = {
     subcommand: string | undefined;
@@ -19,10 +20,11 @@ const REVIEW_TEMPLATE_FILE = "review-container.template.md";
 const IMPLEMENT_OUTPUT_REL = ".claude/commands/implement-container.md";
 const REVIEW_OUTPUT_REL = ".claude/commands/review-container.md";
 
-function templatesDir(): string {
-    // Templates ship inside the dmn package at <package>/templates/.
-    // import.meta.dir resolves to <package>/src regardless of the caller's cwd.
-    return join(import.meta.dir, "..", "templates");
+function templatePackDir(templatePack: string): string {
+    // Per-executor template packs ship inside the dmn package at
+    // <package>/templates/agents/<templatePack>/. import.meta.dir resolves
+    // to <package>/src regardless of the caller's cwd.
+    return join(import.meta.dir, "..", "templates", "agents", templatePack);
 }
 
 /**
@@ -133,7 +135,8 @@ export async function init(
     }
 
     const force = argv.flags.has("--force");
-    const tDir = templatesDir();
+    const executor = createExecutor(config);
+    const tDir = templatePackDir(executor.templatePack);
 
     const items: Array<{ src: string; out: string }> = [
         {

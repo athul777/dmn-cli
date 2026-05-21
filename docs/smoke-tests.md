@@ -27,7 +27,8 @@ new config / init / template suites).
 
 ```bash
 cd ~/Developer/projects/dmn
-docker build -t dmn-runner-base dmn-runner-base/
+docker build -t dmn-runner-common dmn-runner-common/
+docker build -t dmn-runner-base-claude dmn-runner-base-claude/
 
 cd ~/Developer/projects/portfolio/plexx
 dmn init                                 # no-op once POR-167 has rendered the templates

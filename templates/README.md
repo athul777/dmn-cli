@@ -1,10 +1,22 @@
-# dmn slash-command templates
+# dmn agent prompt templates
 
-This directory holds the slash-command templates that `dmn init` renders into each
-consuming project's `.claude/commands/` directory:
+This directory holds the per-executor prompt-template *packs* that `dmn init`
+renders into each consuming project's `.claude/commands/` directory (or the
+equivalent prompt directory for non-Claude executors). Each subdirectory under
+`agents/` is one pack:
 
-- `implement-container.template.md` — autonomous implementation protocol for a Linear-issue task.
-- `review-container.template.md` — autonomous review protocol for a GitHub PR.
+```
+templates/agents/
+└── claude-code/
+    ├── implement-container.template.md  — autonomous implementation protocol for a Linear-issue task
+    └── review-container.template.md     — autonomous review protocol for a GitHub PR
+```
+
+The pack `dmn init` reads is selected by the configured executor's
+`templatePack` field (see `src/executor/types.ts`). Today the only executor is
+`claude-code` (pack: `claude-code`); future executors (Codex, Aider, …) ship
+their own pack alongside it under `templates/agents/<pack-name>/`, and the
+executor factory in `src/executor/index.ts` decides which one to render.
 
 The templates encode the *autonomous-loop protocol* (never-ask-user rules, REST-only
 GitHub probing, prior-attempt PR detection, verdict-file convention, augmentative

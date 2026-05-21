@@ -20,10 +20,12 @@ import { pickNext } from "./scheduler.ts";
 import {
     addWorktree,
     DEFAULT_BUN_CACHE_DIR,
-    DEFAULT_CLAUDE_DIR,
+    DEFAULT_CLAUDE_CONFIG_FILE,
     removeWorktree,
     spawnContainer,
 } from "./spawner.ts";
+import { createExecutor } from "./executor/index.ts";
+import type { AgentExecutor } from "./executor/types.ts";
 import {
     buildSnapshot,
     fetchProjectIssues,
@@ -38,13 +40,10 @@ import {
     writeActiveRun,
 } from "./state.ts";
 import {
-    classifyOutcome,
     DEFAULT_STATUS_FILE,
     DEFAULT_VERDICT_FILE,
     discoverPrNumber,
-    type Outcome,
     readReviewVerdict,
-    readStatus,
 } from "./watcher.ts";
 import {
     formatValidationReport,
@@ -440,9 +439,9 @@ async function executeRunLive(taskIds: string[]): Promise<number> {
         preSatisfied: new Set(),
         repoRoot: ctx.repoRoot,
         ghToken: ctx.ghToken,
-        claudeOauthToken: ctx.claudeOauthToken,
         linearApiKey: ctx.linearApiKey,
         linear: ctx.linear,
+        executor: ctx.executor,
     });
 
     return await finalizeRun({ run, result, projectId: null, linear: ctx.linear, issueRefs });
@@ -588,11 +587,10 @@ async function executePhaseRunLive(projectId: string): Promise<number> {
         preSatisfied: new Set(preSatisfiedArr),
         repoRoot: ctx.repoRoot,
         ghToken: ctx.ghToken,
-        claudeOauthToken: ctx.claudeOauthToken,
         linearApiKey: ctx.linearApiKey,
         linear: ctx.linear,
+        executor: ctx.executor,
         projectId,
-        effort: process.env.CLAUDE_EFFORT,
     });
 
     return await finalizeRun({
@@ -611,9 +609,10 @@ type RunContext = {
     repoRoot: string;
     phaseBranch: string;
     ghToken: string;
-    claudeOauthToken: string | undefined;
     linearApiKey: string | undefined;
     linear: LinearClient;
+    /** Agent CLI executor built from DmnConfig.executor + process env. */
+    executor: AgentExecutor;
 };
 
 type RunContextErr = { ok: false; exitCode: number };
@@ -642,7 +641,7 @@ async function prepareRunContext(): Promise<RunContext | RunContextErr> {
     const claudeOauthToken = process.env.CLAUDE_CODE_OAUTH_TOKEN;
     if (!claudeOauthToken) {
         console.error(
-            "warning: CLAUDE_CODE_OAUTH_TOKEN not set; falling back to mounted ~/.claude (read-only). Long runs may fail on token refresh.",
+            "warning: CLAUDE_CODE_OAUTH_TOKEN not set; falling back to the host's ~/.claude.json (mounted read-only and copied into place by the runner entrypoint). Long runs may fail on token refresh.",
         );
     }
     const linearApiKey = process.env.LINEAR_API_KEY ?? process.env.LINEAR_API_TOKEN;
@@ -664,14 +663,19 @@ async function prepareRunContext(): Promise<RunContext | RunContextErr> {
         return { ok: false, exitCode: 1 };
     }
 
+    const executor = createExecutor(getConfig(), {
+        claudeOauthToken,
+        claudeConfigFile: DEFAULT_CLAUDE_CONFIG_FILE,
+    });
+
     return {
         ok: true,
         repoRoot,
         phaseBranch,
         ghToken,
-        claudeOauthToken,
         linearApiKey,
         linear: { token: linearToken },
+        executor,
     };
 }
 
@@ -681,14 +685,13 @@ type RunLoopArgs = {
     preSatisfied: Set<string>;
     repoRoot: string;
     ghToken: string;
-    claudeOauthToken: string | undefined;
     linearApiKey: string | undefined;
     linear: LinearClient;
+    /** Agent CLI executor built once per run from the resolved DmnConfig + env. */
+    executor: AgentExecutor;
     /** When set, the run loop re-checks the Linear project after each done task
      *  and adds any newly Queued issues (dynamically spawned by agents). */
     projectId?: string;
-    /** Effort level forwarded to every container spawned in this run. */
-    effort?: string;
 };
 
 type RunLoopResult = {
@@ -732,10 +735,9 @@ async function runLoop(args: RunLoopArgs): Promise<RunLoopResult> {
             run,
             repoRoot: args.repoRoot,
             ghToken: args.ghToken,
-            claudeOauthToken: args.claudeOauthToken,
             linearApiKey: args.linearApiKey,
             linear,
-            effort: args.effort,
+            executor: args.executor,
         });
         if (result.result === "done") {
             next.status = "done";
@@ -1002,11 +1004,13 @@ type ExecuteTaskArgs = {
     run: ActiveRun;
     repoRoot: string;
     ghToken: string;
-    claudeOauthToken: string | undefined;
     linearApiKey: string | undefined;
     linear: LinearClient;
-    /** Claude effort level forwarded to the container (e.g. "low", "medium", "max"). */
-    effort?: string;
+    /** Agent CLI executor (claude-code today; codex/aider/… tomorrow).
+     *  Built once per runLoop in prepareRunContext and threaded down to
+     *  the spawn call so a single config decides the executor for every
+     *  container spawned in this run. */
+    executor: AgentExecutor;
 };
 
 type TaskFailure =
@@ -1269,15 +1273,14 @@ async function spawnAndWatch(args: SpawnAndWatchArgs): Promise<CycleResult> {
     await writeActiveRun(args.run);
     const config = getConfig();
     const { exitCode } = await spawnContainer(
+        args.executor,
         {
             image: config.runnerImage,
             taskType: args.taskType,
             linearId: args.taskType === "implement" ? args.task.id : undefined,
             prNumber: args.prNumber,
             ghToken: args.ghToken,
-            claudeOauthToken: args.claudeOauthToken,
             linearApiKey: args.linearApiKey,
-            claudeDir: DEFAULT_CLAUDE_DIR,
             bunCacheDir: DEFAULT_BUN_CACHE_DIR,
             worktreeDir: args.worktreeDir,
             repoRoot: args.repoRoot,
@@ -1286,17 +1289,21 @@ async function spawnAndWatch(args: SpawnAndWatchArgs): Promise<CycleResult> {
             publishDevPort: args.taskType === "implement" && config.devServers.length === 0,
             statusFile: statusFilename(),
             verdictFile: verdictFilename(),
-            effort: args.effort,
         },
         { logFile: log },
     );
     args.task.container_id = null;
-    const status = await readStatus(args.worktreeDir, statusFilename());
-    const outcome: Outcome = classifyOutcome({ exitCode, status });
-    if (outcome === "ok") return { outcome: "ok" };
+    const result = await args.executor.parseStatus({
+        worktreeDir: args.worktreeDir,
+        statusFile: statusFilename(),
+        verdictFile: verdictFilename(),
+        exitCode,
+        taskType: args.taskType,
+    });
+    if (result.outcome === "ok") return { outcome: "ok" };
     return {
-        outcome,
-        error: status?.error ??
+        outcome: result.outcome,
+        error: result.error ??
             `${args.taskType} container exited ${exitCode} with no status file`,
     };
 }
