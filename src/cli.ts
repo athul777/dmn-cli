@@ -43,13 +43,25 @@ import {
     DEFAULT_STATUS_FILE,
     DEFAULT_VERDICT_FILE,
     discoverPrNumber,
-    readReviewVerdict,
 } from "./watcher.ts";
 import {
     formatValidationReport,
     validatePhasePlan,
 } from "./validate-plan.ts";
 import { createVcsProvider, type VcsProvider } from "./vcs/index.ts";
+import {
+    executeWorkflow,
+    type StepRunner,
+    taskTypeForCriteria,
+    type WorkflowFailure,
+} from "./workflows/executor.ts";
+import {
+    DEFAULT_WORKFLOW_NAME,
+    listWorkflows,
+    loadWorkflow,
+} from "./workflows/loader.ts";
+import { formatValidationErrors, parseWorkflowFile } from "./workflows/parser.ts";
+import type { WorkflowOutputs } from "./workflows/outputs.ts";
 
 function orchestratorLabels(): string[] {
     const p = getConfig().labelPrefix;
@@ -87,6 +99,9 @@ Usage:
   dmn run <task-id> [<task-id>...] [--dry-run] [--lint]
   dmn lint <task-id-or-path>
   dmn validate-phase-plan <plan-path>
+  dmn workflow list
+  dmn workflow show <name>
+  dmn workflow validate <path>
   dmn status
   dmn halt
   dmn kill <task-id>
@@ -359,14 +374,11 @@ async function runTasks(argv: Argv): Promise<number> {
 
 // ─────────── live run execution (the rest of this file) ───────────
 
-const MAX_STRIKES = 3;
-const MAX_TRANSIENT_RETRIES = 5;
 const TRANSIENT_BASE_BACKOFF_MS = 30_000; // 30s, doubles per retry
-// Max times the review agent may request changes before escalating to a strike.
-// Each revision re-runs implement on the existing worktree (no teardown) then
-// re-reviews. This is separate from the strike counter — revision rounds are
-// expected iteration, not failures.
-const MAX_REVISIONS = 3;
+// Number of times to retry PR-discovery after a successful implement step.
+// A null result is almost always a transient GitHub API rate-limit; we trust
+// the implement container's "ok" status and just wait the rate-limit out.
+const PR_DISCOVERY_ATTEMPTS = 4;
 
 /**
  * End-to-end live runner for ad-hoc `dmn run`. Validates
@@ -1026,8 +1038,14 @@ type ExecuteTaskArgs = {
 };
 
 type TaskFailure =
-    | { kind: "strikes"; strikes: number }
-    | { kind: "transient"; transientRetries: number; strikes: number }
+    | { kind: "strikes"; strikes: number; step?: string }
+    | {
+        kind: "transient";
+        transientRetries: number;
+        strikes: number;
+        step?: string;
+    }
+    | { kind: "revisions"; step: string; max: number }
     | { kind: "killed" };
 
 type TaskResult =
@@ -1035,19 +1053,27 @@ type TaskResult =
     | { result: "needs_human"; failure: TaskFailure };
 
 /**
- * Execute one task through the implement → review pipeline with the
- * 3-strike / transient-backoff retry policy. Returns `{ result: "done" }`
- * on success (PR merged, Linear status Done) or `{ result: "needs_human",
- * failure }` when either retry counter exhausts, OR when the operator
- * issues `dmn kill <task-id>` mid-run. The discriminated `failure`
- * lets the caller surface the actual exit reason to the human (strike vs
- * transient exhaustion vs operator kill) instead of conflating them.
+ * Execute one task by running the configured workflow (default
+ * `implement-review`). Returns `{ result: "done" }` on success (workflow
+ * finished, PR merged, Linear status Done) or `{ result: "needs_human",
+ * failure }` when any step exhausts its retry budget, the revision loop
+ * exhausts `max_revisions`, or the operator issues `dmn kill <task-id>`
+ * mid-run. The discriminated `failure` lets the caller surface the actual
+ * exit reason to the human instead of conflating them.
+ *
+ * Worktree lifecycle: one worktree is set up before executeWorkflow runs
+ * and is reused across all per-step retries. Revisions explicitly reuse
+ * the same worktree (the implement agent amends in place); other retries
+ * also reuse it (the agents inspect git state and reason about whatever
+ * they find). This is the deliberate v1 semantics — if a step-strike
+ * needs a fresh worktree, the agent itself can `git reset --hard`.
  *
  * External-kill detection: the kill CLI mutates the task's persisted
- * status to `needs_human` and `docker kill`s the container. Each loop
- * iteration re-reads active-run.json and returns immediately on detecting
- * an externally-imposed needs_human — this prevents the strike/transient
- * machinery from converting an operator kill into a 3-strike escalation.
+ * status to `needs_human` and `docker kill`s the container. The workflow
+ * executor polls this via the injected `externalKill` hook before every
+ * step and retry, returning immediately on detection — this prevents the
+ * strike/transient machinery from converting an operator kill into a
+ * 3-strike escalation.
  */
 async function executeTask(args: ExecuteTaskArgs): Promise<TaskResult> {
     const { task, issue, run, linear } = args;
@@ -1066,45 +1092,197 @@ async function executeTask(args: ExecuteTaskArgs): Promise<TaskResult> {
         );
     }
 
-    let strikes = 0;
-    let transientRetries = 0;
-    while (strikes < MAX_STRIKES && transientRetries < MAX_TRANSIENT_RETRIES) {
-        if (await detectExternalKill(task)) {
-            return { result: "needs_human", failure: { kind: "killed" } };
-        }
-        const cycle = await runOneCycle({ ...args, skipImplement });
-        if (await detectExternalKill(task)) {
-            return { result: "needs_human", failure: { kind: "killed" } };
-        }
-        if (cycle.outcome === "ok") return { result: "done" };
-        task.last_error = cycle.error ?? null;
-        if (cycle.outcome === "transient") {
-            const ms = TRANSIENT_BASE_BACKOFF_MS * Math.pow(2, transientRetries);
-            console.error(
-                `[${task.id}] transient failure (retry ${transientRetries + 1}/${MAX_TRANSIENT_RETRIES}); sleeping ${Math.round(ms / 1000)}s.`,
-            );
-            transientRetries++;
-            await sleep(ms);
-            continue;
-        }
-        // persistent failure
-        strikes++;
-        task.attempts = strikes;
-        await writeActiveRun(run);
-        console.error(
-            `[${task.id}] strike ${strikes}/${MAX_STRIKES}: ${cycle.error ?? "unknown error"}`,
+    const slug = task.slug;
+    const worktreeDir = join(args.repoRoot, ".worktrees", slug);
+
+    // Set up the worktree once for the entire workflow. Re-create it idempotently:
+    // a prior crashed attempt may have left the directory in place.
+    try {
+        await removeWorktree({ repoRoot: args.repoRoot, slug });
+    } catch { /* worktree may not exist */ }
+    try {
+        await addWorktree({
+            repoRoot: args.repoRoot,
+            slug,
+            phaseBranch: run.phase_branch,
+        });
+    } catch (e) {
+        task.last_error = `git worktree add failed: ${(e as Error).message}`;
+        return {
+            result: "needs_human",
+            failure: { kind: "transient", transientRetries: 1, strikes: 0 },
+        };
+    }
+
+    // Load the workflow definition. Failure here is fatal for the task —
+    // we have nothing to execute. Reported as a single-strike failure so
+    // the needs-human escalation surfaces the parse error to the operator.
+    let workflow;
+    try {
+        workflow = await loadWorkflow(DEFAULT_WORKFLOW_NAME, args.repoRoot);
+    } catch (e) {
+        task.last_error = `failed to load workflow '${DEFAULT_WORKFLOW_NAME}': ${
+            (e as Error).message
+        }`;
+        return { result: "needs_human", failure: { kind: "strikes", strikes: 1 } };
+    }
+
+    // Translate task.status === "needs_review" into "skip ahead to the first
+    // review-like step". The review step consumes pr_number — discover it now.
+    let startStepIndex = 0;
+    const initialOutputs: WorkflowOutputs = {};
+    if (skipImplement) {
+        const reviewIdx = workflow.steps.findIndex(
+            (s) => s.success_criteria === "review_verdict_approved",
         );
-        // Reset transient counter on each persistent failure — the next cycle
-        // is a fresh attempt, not a continuation of the prior transient chain.
-        transientRetries = 0;
+        if (reviewIdx >= 0) {
+            startStepIndex = reviewIdx;
+            let pr: number | null = task.pr_number;
+            if (pr === null) {
+                pr = await discoverPrNumber(args.vcs, slug, { linearId: task.id });
+                if (pr === null) {
+                    task.last_error =
+                        "could not discover PR for review-only task (needs_review at snapshot time)";
+                    return {
+                        result: "needs_human",
+                        failure: { kind: "transient", transientRetries: 1, strikes: 0 },
+                    };
+                }
+                task.pr_number = pr;
+                await writeActiveRun(run);
+            }
+            initialOutputs.pr_number = pr;
+        }
     }
-    if (strikes >= MAX_STRIKES) {
-        return { result: "needs_human", failure: { kind: "strikes", strikes } };
-    }
+
+    const runStep: StepRunner = async ({ step, inputs, revision, strike }) => {
+        const taskType = taskTypeForCriteria(step.success_criteria);
+        if (revision > 0 && taskType === "implement") {
+            // Clear the stale verdict file so the implement agent doesn't read
+            // the prior round's "changes_needed" and short-circuit weirdly.
+            try {
+                await fs.unlink(join(worktreeDir, verdictFilename()));
+            } catch { /* absent is fine */ }
+            console.log(
+                `[${task.id}] revision ${revision}: re-running '${step.name}' on existing worktree`,
+            );
+        } else if (strike > 0) {
+            console.log(
+                `[${task.id}] retry: strike ${strike} on '${step.name}'`,
+            );
+        }
+        const log = await logPath({
+            runId: run.run_id,
+            taskId: task.id,
+            taskType,
+        });
+        console.log(
+            `[${task.id}] spawn ${step.name}${
+                inputs.prNumber !== undefined ? ` PR=${inputs.prNumber}` : ""
+            } → ${log}`,
+        );
+        const containerName = `dmn-${task.id}-${step.name}-${Date.now()}`;
+        task.container_id = containerName;
+        await writeActiveRun(run);
+        const config = getConfig();
+        const { exitCode } = await spawnContainer(
+            args.executor,
+            {
+                image: config.runnerImage,
+                taskType,
+                linearId: taskType === "implement" ? inputs.linearId : undefined,
+                prNumber: inputs.prNumber,
+                ghToken: args.ghToken,
+                linearApiKey: args.linearApiKey,
+                bunCacheDir: DEFAULT_BUN_CACHE_DIR,
+                worktreeDir,
+                repoRoot: args.repoRoot,
+                containerName,
+                devServers: config.devServers,
+                publishDevPort: taskType === "implement" &&
+                    config.devServers.length === 0,
+                statusFile: statusFilename(),
+                verdictFile: verdictFilename(),
+            },
+            { logFile: log },
+        );
+        task.container_id = null;
+        const result = await args.executor.parseStatus({
+            worktreeDir,
+            statusFile: statusFilename(),
+            verdictFile: verdictFilename(),
+            exitCode,
+            taskType,
+        });
+        return {
+            outcome: result.outcome,
+            verdict: result.verdict,
+            error: result.error ??
+                (result.outcome !== "ok"
+                    ? `${step.name} container exited ${exitCode} with no status file`
+                    : undefined),
+        };
+    };
+
+    const discoverPrWithRetry = async (): Promise<number | null> => {
+        let pr: number | null = null;
+        for (let attempt = 0; attempt < PR_DISCOVERY_ATTEMPTS; attempt++) {
+            pr = await discoverPrNumber(args.vcs, slug, { linearId: task.id });
+            if (pr !== null) return pr;
+            if (attempt < PR_DISCOVERY_ATTEMPTS - 1) {
+                const ms = 30_000 * Math.pow(2, attempt);
+                console.log(
+                    `[${task.id}] PR not found after implement ok; waiting ${
+                        Math.round(ms / 1000)
+                    }s before rediscovery attempt ${attempt + 2}/${PR_DISCOVERY_ATTEMPTS} (possible rate-limit)`,
+                );
+                await sleep(ms);
+            }
+        }
+        return null;
+    };
+
+    const result = await executeWorkflow({
+        workflow,
+        linearId: task.id,
+        startStepIndex,
+        initialOutputs,
+        deps: {
+            runStep,
+            discoverPr: discoverPrWithRetry,
+            sleep,
+            externalKill: () => detectExternalKill(task),
+            onOutputs: async (outputs) => {
+                if (typeof outputs.pr_number === "number") {
+                    task.pr_number = outputs.pr_number;
+                    await writeActiveRun(run);
+                }
+            },
+            transientBaseBackoffMs: TRANSIENT_BASE_BACKOFF_MS,
+        },
+    });
+
+    if (result.result === "ok") return { result: "done" };
+
+    if (result.lastError) task.last_error = result.lastError;
     return {
         result: "needs_human",
-        failure: { kind: "transient", transientRetries, strikes },
+        failure: workflowFailureToTaskFailure(result.failure),
     };
+}
+
+function workflowFailureToTaskFailure(f: WorkflowFailure): TaskFailure {
+    if (f.kind === "killed") return { kind: "killed" };
+    if (f.kind === "strikes") return { kind: "strikes", strikes: f.strikes, step: f.step };
+    if (f.kind === "transient") {
+        return {
+            kind: "transient",
+            transientRetries: f.transientRetries,
+            strikes: f.strikes,
+            step: f.step,
+        };
+    }
+    return { kind: "revisions", step: f.step, max: f.max };
 }
 
 /**
@@ -1126,200 +1304,6 @@ async function detectExternalKill(task: Task): Promise<boolean> {
     return false;
 }
 
-type CycleResult =
-    | { outcome: "ok" }
-    | { outcome: "failed" | "transient"; error: string };
-
-async function runOneCycle(
-    args: ExecuteTaskArgs & { skipImplement?: boolean },
-): Promise<CycleResult> {
-    const { task, run, repoRoot, vcs } = args;
-    const skipImplement = args.skipImplement ?? false;
-    const slug = task.slug;
-    const worktreeDir = join(repoRoot, ".worktrees", slug);
-
-    // Cleanup any prior worktree from a previous attempt.
-    try {
-        await removeWorktree({ repoRoot, slug });
-    } catch {
-        // ignore; worktree might not exist
-    }
-
-    try {
-        await addWorktree({
-            repoRoot,
-            slug,
-            phaseBranch: run.phase_branch,
-        });
-    } catch (e) {
-        return {
-            outcome: "transient",
-            error: `git worktree add failed: ${(e as Error).message}`,
-        };
-    }
-
-    let prNumber: number | null = task.pr_number;
-
-    if (!skipImplement) {
-        const implementResult = await spawnAndWatch({
-            ...args,
-            worktreeDir,
-            taskType: "implement",
-            prNumber: undefined,
-        });
-        if (implementResult.outcome !== "ok") return implementResult;
-
-        // Retry PR discovery with exponential backoff. A null result after a
-        // successful implement is almost always a transient GitHub API rate-limit,
-        // not a genuinely missing PR. The implement container reported ok, so we
-        // trust the work landed — we just need time for the API to become
-        // available again. Return "transient" (not "failed") if all retries fail
-        // so the cycle retries without burning a strike.
-        prNumber = null;
-        for (let attempt = 0; attempt < 4; attempt++) {
-            prNumber = await discoverPrNumber(vcs, slug, { linearId: task.id });
-            if (prNumber !== null) break;
-            if (attempt < 3) {
-                const ms = 30_000 * Math.pow(2, attempt);
-                console.log(
-                    `[${task.id}] PR not found after implement ok; waiting ${Math.round(ms / 1000)}s before rediscovery attempt ${attempt + 2}/4 (possible rate-limit)`,
-                );
-                await new Promise((r) => setTimeout(r, ms));
-            }
-        }
-        if (prNumber === null) {
-            return {
-                outcome: "transient",
-                error: "implement reported ok but PR discovery failed after 4 attempts (likely rate-limit); retrying cycle without penalty",
-            };
-        }
-        task.pr_number = prNumber;
-        await writeActiveRun(run);
-    } else {
-        // Review-only path: implement already ran in a prior session. Discover
-        // the PR if not already stored, then go straight to review.
-        if (prNumber === null) {
-            prNumber = await discoverPrNumber(vcs, slug, { linearId: task.id });
-            if (prNumber === null) {
-                return {
-                    outcome: "transient",
-                    error: "could not discover PR for review-only task; retrying",
-                };
-            }
-            task.pr_number = prNumber;
-            await writeActiveRun(run);
-        }
-    }
-
-    // Review + revision loop. If the review agent requests changes, re-run
-    // implement on the SAME worktree (no teardown) so the agent can make
-    // targeted amendments to the existing code and push to the open PR.
-    // Each revision is NOT a strike — it's expected iteration. A genuine
-    // review failure (crash, infra error) or exhausting MAX_REVISIONS returns
-    // a failed/transient result which the outer executeTask strike counter picks up.
-    for (let revision = 0; revision <= MAX_REVISIONS; revision++) {
-        if (revision > 0) {
-            console.log(
-                `[${task.id}] review requested changes (revision ${revision}/${MAX_REVISIONS}); re-implementing on existing worktree`,
-            );
-            // Remove stale verdict file so the implement agent isn't confused by it.
-            try {
-                await fs.unlink(join(worktreeDir, verdictFilename()));
-            } catch { /* absent is fine */ }
-
-            const reimplementResult = await spawnAndWatch({
-                ...args,
-                worktreeDir,
-                taskType: "implement",
-                prNumber: undefined,
-            });
-            if (reimplementResult.outcome !== "ok") return reimplementResult;
-        }
-
-        const reviewResult = await spawnAndWatch({
-            ...args,
-            worktreeDir,
-            taskType: "review",
-            prNumber: prNumber!,
-        });
-
-        if (reviewResult.outcome === "ok") return { outcome: "ok" };
-
-        // Distinguish a deliberate "changes needed" decision from a genuine failure.
-        const verdict = await readReviewVerdict(worktreeDir);
-        if (verdict === "changes_needed" && revision < MAX_REVISIONS) {
-            continue; // re-implement and re-review
-        }
-        // Genuine failure or revision limit reached — propagate as a strike.
-        if (revision >= MAX_REVISIONS && verdict === "changes_needed") {
-            return {
-                outcome: "failed",
-                error: `review requested changes ${MAX_REVISIONS} times without approval; escalating`,
-            };
-        }
-        return reviewResult;
-    }
-    // Unreachable, but satisfies TypeScript.
-    return { outcome: "failed", error: "review revision loop exited unexpectedly" };
-}
-
-type SpawnAndWatchArgs = ExecuteTaskArgs & {
-    worktreeDir: string;
-    taskType: "implement" | "review";
-    prNumber: number | undefined;
-};
-
-async function spawnAndWatch(args: SpawnAndWatchArgs): Promise<CycleResult> {
-    const log = await logPath({
-        runId: args.run.run_id,
-        taskId: args.task.id,
-        taskType: args.taskType,
-    });
-    console.log(
-        `[${args.task.id}] spawn ${args.taskType}${
-            args.prNumber !== undefined ? ` PR=${args.prNumber}` : ""
-        } → ${log}`,
-    );
-    const containerName = `dmn-${args.task.id}-${args.taskType}-${Date.now()}`;
-    args.task.container_id = containerName;
-    await writeActiveRun(args.run);
-    const config = getConfig();
-    const { exitCode } = await spawnContainer(
-        args.executor,
-        {
-            image: config.runnerImage,
-            taskType: args.taskType,
-            linearId: args.taskType === "implement" ? args.task.id : undefined,
-            prNumber: args.prNumber,
-            ghToken: args.ghToken,
-            linearApiKey: args.linearApiKey,
-            bunCacheDir: DEFAULT_BUN_CACHE_DIR,
-            worktreeDir: args.worktreeDir,
-            repoRoot: args.repoRoot,
-            containerName,
-            devServers: config.devServers,
-            publishDevPort: args.taskType === "implement" && config.devServers.length === 0,
-            statusFile: statusFilename(),
-            verdictFile: verdictFilename(),
-        },
-        { logFile: log },
-    );
-    args.task.container_id = null;
-    const result = await args.executor.parseStatus({
-        worktreeDir: args.worktreeDir,
-        statusFile: statusFilename(),
-        verdictFile: verdictFilename(),
-        exitCode,
-        taskType: args.taskType,
-    });
-    if (result.outcome === "ok") return { outcome: "ok" };
-    return {
-        outcome: result.outcome,
-        error: result.error ??
-            `${args.taskType} container exited ${exitCode} with no status file`,
-    };
-}
-
 async function escalateNeedsHuman(
     args: {
         task: Task;
@@ -1333,11 +1317,14 @@ async function escalateNeedsHuman(
     },
 ): Promise<void> {
     const { task, issue, linear, failure } = args;
+    const stepSuffix = "step" in failure && failure.step ? ` on step '${failure.step}'` : "";
     const reasonLine = failure.kind === "strikes"
-        ? `after ${failure.strikes} persistent failures (3-strike limit)`
-        : `after ${failure.transientRetries} consecutive transient failures (transient-retry limit; ${failure.strikes} prior strike${
+        ? `after ${failure.strikes} persistent failures${stepSuffix} (strike limit)`
+        : failure.kind === "transient"
+        ? `after ${failure.transientRetries} consecutive transient failures${stepSuffix} (transient-retry limit; ${failure.strikes} prior strike${
             failure.strikes === 1 ? "" : "s"
-        })`;
+        })`
+        : `after ${failure.max} consecutive review-changes requests on step '${failure.step}' (revision limit)`;
     const errorBody = `dmn gave up on ${task.id} ${reasonLine}.\n\n` +
         `Last error:\n${task.last_error ?? "(no error captured)"}\n\n` +
         `Inspect logs in \`${getDefaultLogsRoot()}/\` and the worktree at \`.worktrees/${task.slug}\`. ` +
@@ -1373,8 +1360,10 @@ async function escalateNeedsHuman(
         title: `dmn: ${task.id} needs human attention`,
         message: task.last_error?.slice(0, 200) ??
             (failure.kind === "strikes"
-                ? `${failure.strikes}-strike limit hit`
-                : `${failure.transientRetries} consecutive transient failures`),
+                ? `${failure.strikes}-strike limit hit${stepSuffix}`
+                : failure.kind === "transient"
+                ? `${failure.transientRetries} consecutive transient failures${stepSuffix}`
+                : `${failure.max} review-changes requests on step '${failure.step}'`),
         sound: "Basso",
     });
     console.error(`[${task.id}] escalated to needs_human.`);
@@ -1724,12 +1713,110 @@ async function findLatestLogFile(taskId: string): Promise<string | null> {
     return best?.path ?? null;
 }
 
+/**
+ * `dmn workflow {list, show, validate}` — inspect workflow YAML
+ * definitions. The orchestrator reads these at run time from
+ * `.dmn/workflows/<name>.yml` (user) or the bundled
+ * `templates/workflows/` (default `implement-review`). This subcommand
+ * is a thin reader over the same module so operators can sanity-check
+ * a workflow without spawning a run.
+ */
+async function workflowCmd(argv: Argv): Promise<number> {
+    const sub = argv.positional[0];
+    if (!sub) {
+        console.error("error: workflow requires a subcommand");
+        console.error("usage: dmn workflow {list|show <name>|validate <path>}");
+        return 1;
+    }
+    if (sub === "list") {
+        let entries;
+        try {
+            entries = await listWorkflows();
+        } catch (e) {
+            console.error(`error: ${(e as Error).message}`);
+            return 1;
+        }
+        if (entries.length === 0) {
+            console.log("no workflows found (none bundled, none under .dmn/workflows/).");
+            return 0;
+        }
+        const nameWidth = Math.max(4, ...entries.map((e) => e.name.length));
+        console.log(`${"NAME".padEnd(nameWidth)}  SOURCE`);
+        for (const e of entries) {
+            console.log(`${e.name.padEnd(nameWidth)}  ${e.source} (${e.path})`);
+        }
+        return 0;
+    }
+    if (sub === "show") {
+        const name = argv.positional[1];
+        if (!name) {
+            console.error("error: workflow show requires a workflow name");
+            console.error("usage: dmn workflow show <name>");
+            return 1;
+        }
+        let wf;
+        try {
+            wf = await loadWorkflow(name);
+        } catch (e) {
+            console.error(`error: ${(e as Error).message}`);
+            return 1;
+        }
+        console.log(`name:        ${wf.name}`);
+        console.log(`description: ${wf.description.trim()}`);
+        console.log(`steps:`);
+        for (const s of wf.steps) {
+            console.log(`  - ${s.name}`);
+            console.log(`      agent_executor:        ${s.agent_executor}`);
+            console.log(`      prompt_template:       ${s.prompt_template}`);
+            console.log(`      success_criteria:      ${s.success_criteria}`);
+            console.log(
+                `      outputs_to_next_step:  [${s.outputs_to_next_step.join(", ")}]`,
+            );
+            if (s.on_changes_needed) {
+                console.log(
+                    `      on_changes_needed:     rerun=${s.on_changes_needed.rerun_step} max=${s.on_changes_needed.max_revisions}`,
+                );
+            }
+            console.log(
+                `      retry_policy:          strikes=${s.retry_policy.max_strikes} transient=${s.retry_policy.max_transient_retries}`,
+            );
+        }
+        return 0;
+    }
+    if (sub === "validate") {
+        const path = argv.positional[1];
+        if (!path) {
+            console.error("error: workflow validate requires a path");
+            console.error("usage: dmn workflow validate <path>");
+            return 1;
+        }
+        let res;
+        try {
+            res = await parseWorkflowFile(path);
+        } catch (e) {
+            console.error(`error: cannot read ${path}: ${(e as Error).message}`);
+            return 1;
+        }
+        if (!res.ok) {
+            console.error(`workflow ${path} is invalid:`);
+            console.error(formatValidationErrors(res.errors));
+            return 1;
+        }
+        console.log(`workflow ${path} is valid (${res.workflow.steps.length} step${res.workflow.steps.length === 1 ? "" : "s"}).`);
+        return 0;
+    }
+    console.error(`error: unknown workflow subcommand '${sub}'`);
+    console.error("usage: dmn workflow {list|show <name>|validate <path>}");
+    return 1;
+}
+
 const subcommands = {
     "init": init,
     "run-phase": runPhase,
     "run": runTasks,
     "lint": lint,
     "validate-phase-plan": validatePhasePlanCmd,
+    "workflow": workflowCmd,
     "status": status,
     "halt": halt,
     "kill": killTask,

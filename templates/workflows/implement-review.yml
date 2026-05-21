@@ -1,0 +1,44 @@
+# Default dmn workflow: implement → review.
+#
+# An implementation agent picks up the Linear issue, writes the code,
+# opens a PR. A reviewer agent reads the PR diff, runs mechanical gates,
+# and either approves (merging the PR) or requests changes — in which
+# case the orchestrator re-runs the implement step on the same worktree
+# (a "revision") up to `max_revisions` times before escalating.
+#
+# `prompt_template` names point at the rendered slash-command files
+# under `.claude/commands/<name>.md` inside the worktree (see
+# `dmn init` and `templates/agents/claude-code/`).
+#
+# Customising: copy this file into `<consumer-repo>/.dmn/workflows/`
+# and edit. The user copy takes precedence over this bundled one.
+
+name: implement-review
+description: |
+  Standard two-step workflow: an implementation agent lands the PR, then
+  a review agent approves or requests changes. Review-requested changes
+  trigger up to 3 revision passes through the implement step before
+  escalating to needs-human.
+
+steps:
+  - name: implement
+    agent_executor: claude-code
+    prompt_template: implement-container
+    success_criteria: status_file_ok
+    outputs_to_next_step:
+      - pr_number
+    retry_policy:
+      max_strikes: 3
+      max_transient_retries: 5
+
+  - name: review
+    agent_executor: claude-code
+    prompt_template: review-container
+    success_criteria: review_verdict_approved
+    outputs_to_next_step: []
+    on_changes_needed:
+      rerun_step: implement
+      max_revisions: 3
+    retry_policy:
+      max_strikes: 3
+      max_transient_retries: 5
