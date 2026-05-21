@@ -29,6 +29,8 @@ right place to launch it — register it with an MCP-capable agent instead
 
 ## Tools
 
+### Tracker surface
+
 | Tool                     | Behavior                                                                                       |
 | ------------------------ | ---------------------------------------------------------------------------------------------- |
 | `dmn_list_issues`        | List issues in a project (`project`), optionally filtered by canonical `status`.                |
@@ -44,16 +46,105 @@ right place to launch it — register it with an MCP-capable agent instead
 The canonical status enum is the same one used by the orchestrator:
 `queued`, `in_progress`, `in_review`, `done`, `needs_human`, `canceled`.
 
+### Orchestration surface (POR-214)
+
+The orchestration tools turn the MCP from "yet another tracker MCP"
+into a remote control surface for the agent runner: an outer agent can
+pick an issue, kick off the configured workflow, watch the log stream,
+fetch the diff, and submit a review verdict — all over the protocol.
+
+| Tool                | Behavior                                                                                                                                                                                                       |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `dmn_start_task`    | Kick off the configured workflow against an issue in the background. Returns a `run_id`. Refuses to start a second run for an issue with one already in flight.                                                |
+| `dmn_get_run`       | Return the current state of a run (`running`, `paused`, `awaiting_review`, `done`, `failed`). Includes started/ended timestamps, `pr_number`, and failure details when applicable.                              |
+| `dmn_list_runs`     | List every run the server has recorded. Optional filters: `linear_id`, `status`.                                                                                                                                |
+| `dmn_get_logs`      | Return the combined stdout/stderr captured for a run. Supply `since`/`until` byte offsets to page through large logs.                                                                                            |
+| `dmn_halt_task`     | Set the halt sentinel for a running task. The workflow executor's `externalKill` polls this; the task transitions to `paused` at the next checkpoint.                                                            |
+| `dmn_resume_task`   | Clear the halt sentinel and re-launch the workflow. Refuses to resume a run that is currently running or has already terminated.                                                                                  |
+| `dmn_get_pr`        | Look up the PR opened for an issue. Tries the branch first, then falls back to a title search by issue id. Returns `null` when none exists.                                                                       |
+| `dmn_get_diff`      | Return the unified diff for the PR opened for an issue.                                                                                                                                                          |
+| `dmn_review_pr`     | Submit a review on the PR for an issue. `verdict` is `approved` or `changes_needed` (the canonical states the orchestrator acts on). Inline comments require `path` + `line`; orphans fold into the review body. |
+
+Background runs persist across `dmn mcp serve` restarts in
+`~/.dmn/<projectName>/mcp-runs/<run-id>/` — one subdir per run, holding
+`run.json` (state), `log` (append-only stdout/stderr), and a `halt`
+sentinel.
+
 ## Resources
 
-| URI template            | What it returns                                                |
-| ----------------------- | -------------------------------------------------------------- |
-| `dmn://issues/{id}`     | Rendered issue (canonical metadata + markdown body).            |
-| `dmn://projects/{id}`   | Project view: list of issues with status, title, and blockers. |
+| URI template                | What it returns                                                |
+| --------------------------- | -------------------------------------------------------------- |
+| `dmn://issues/{id}`         | Rendered issue (canonical metadata + markdown body).            |
+| `dmn://projects/{id}`       | Project view: list of issues with status, title, and blockers. |
+| `dmn://runs/{run_id}`       | Run record JSON (status, timestamps, pr_number, failure).      |
+| `dmn://runs/{run_id}/logs`  | Combined stdout/stderr buffer captured for the run.            |
 
 Resources are read-only views — they exist so an agent that wants to
-"show me POR-211" gets a structured rendering without invoking a tool
-and parsing the JSON.
+"show me POR-211" or "tail run X" gets a structured rendering without
+invoking a tool and parsing the JSON.
+
+## Example: a meta-orchestrator agent loop
+
+The orchestration tools are designed for an "outer" agent that picks an
+issue, drives the implementation, reviews the diff, and posts a verdict
+without human intervention. The minimal loop looks like this:
+
+```text
+1. issues = dmn_list_issues(project=PROJECT_ID, status="queued")
+2. issue  = first issue with no open blockers
+3. run    = dmn_start_task(id=issue.id)
+4. loop every 30s:
+       state = dmn_get_run(run_id=run.run_id)
+       if state.status in {"done", "failed", "paused"}: break
+       (optionally) tail = dmn_get_logs(run_id=run.run_id, since=cursor)
+5. if state.status == "done":
+       diff = dmn_get_diff(issue_id=issue.id)
+       verdict, body, comments = <agent reviews the diff>
+       dmn_review_pr(issue_id=issue.id, verdict=verdict, body=body, comments=comments)
+6. else:
+       <surface the failure to a human; halt the loop>
+```
+
+Hosts that prefer a code shape see the same surface as ordinary MCP
+tools. From an agent's perspective:
+
+```ts
+// Pseudo-code: an MCP-capable agent driving the dmn server.
+const { tools } = await client.listTools();
+
+const queued = await call(client, "dmn_list_issues", {
+    project: PROJECT_ID,
+    status: "queued",
+});
+const issue = queued.find((i) => i.blockers.length === 0)!;
+const { run_id } = await call(client, "dmn_start_task", { id: issue.id });
+
+let cursor = 0;
+let status = "running";
+while (status === "running" || status === "awaiting_review") {
+    await sleep(30_000);
+    const run = await call(client, "dmn_get_run", { run_id });
+    const tail = await call(client, "dmn_get_logs", { run_id, since: cursor });
+    cursor += tail.length;
+    status = run.status;
+}
+
+if (status === "done") {
+    const diff = await call(client, "dmn_get_diff", { issue_id: issue.id });
+    const { verdict, body, comments } = await reviewWithLLM(diff);
+    await call(client, "dmn_review_pr", {
+        issue_id: issue.id,
+        verdict,
+        body,
+        comments,
+    });
+}
+```
+
+This is the unique value of the dmn MCP versus a generic tracker MCP:
+the same agent that picks the issue can start the worker, watch the
+worker, and review the worker's output — all over the protocol, with
+no shell-out and no per-host glue.
 
 ## Registering with agents
 
@@ -131,8 +222,13 @@ look up a sibling ticket's acceptance criteria).
   blocker list into the issue description and silently losing the edit.
 * `--http` transport (SSE / Streamable HTTP). Stdio is the only transport
   today — sufficient for every local-agent integration.
-* Orchestration tools (`dmn_start_task`, `dmn_get_logs`, `dmn_review_pr`).
-  Tracked separately under POR-214.
+* Live log streaming via MCP resource subscriptions. `dmn_get_logs` and
+  `dmn://runs/{run_id}/logs` return the buffer at read time today; the
+  SDK's streaming notifications over stdio land in a follow-up.
+* Cross-machine orchestration. The host-side server stays single-machine
+  (it shells out to the local docker / git tooling); a future
+  remote-broker provider can layer on top without changing the tool
+  surface.
 * Multi-tenant mode (one server, many projects). The server reads the
   caller's `dmn.config.ts` so it is bound to a single project.
 * Auth beyond inheriting the user's env / config. The MCP server runs in

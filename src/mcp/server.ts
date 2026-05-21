@@ -28,6 +28,11 @@ import type {
     TrackerProvider,
     UpdateIssuePatch,
 } from "../tracker/types.ts";
+import type { VcsProvider } from "../vcs/types.ts";
+import {
+    type OrchestrationDeps,
+    registerOrchestrationTools,
+} from "./orchestration.ts";
 
 /** Server name + version reported in the MCP `initialize` handshake. */
 export const SERVER_INFO = {
@@ -85,10 +90,20 @@ function asJsonText(value: unknown): { type: "text"; text: string } {
     return { type: "text", text: JSON.stringify(value, null, 2) };
 }
 
+/** Extra deps surfacing the orchestration toolset on the dmn MCP server
+ *  (POR-214). When omitted, the returned server exposes the tracker
+ *  toolset only — useful for tests of the POR-211 baseline. */
+export type BuildDmnMcpServerOpts = {
+    orchestration?: OrchestrationDeps;
+};
+
 /** Build a configured McpServer instance bound to the given tracker. The
  *  caller is responsible for attaching a transport (stdio in production,
  *  the in-memory pair in tests) via `server.connect(transport)`. */
-export function buildDmnMcpServer(tracker: TrackerProvider): McpServer {
+export function buildDmnMcpServer(
+    tracker: TrackerProvider,
+    opts: BuildDmnMcpServerOpts = {},
+): McpServer {
     const server = new McpServer(SERVER_INFO);
 
     server.registerTool(
@@ -336,6 +351,10 @@ export function buildDmnMcpServer(tracker: TrackerProvider): McpServer {
         },
     );
 
+    if (opts.orchestration) {
+        registerOrchestrationTools(server, opts.orchestration);
+    }
+
     return server;
 }
 
@@ -363,9 +382,17 @@ function requireBlockerMutations(
 /** Production entrypoint: build the server bound to the tracker and wire
  *  it to a stdio transport. Returns after the connect handshake; the
  *  process stays alive because the transport keeps the stdin handle
- *  open. Callers should `await` this and then let the event loop run. */
-export async function serveStdio(tracker: TrackerProvider): Promise<void> {
-    const server = buildDmnMcpServer(tracker);
+ *  open. Callers should `await` this and then let the event loop run.
+ *
+ *  When `opts.orchestration` is provided, the POR-214 orchestration tools
+ *  are registered alongside the tracker surface. The CLI mcp subcommand
+ *  binds this in production; tests usually attach an in-memory transport
+ *  via `buildDmnMcpServer` directly and skip this wrapper. */
+export async function serveStdio(
+    tracker: TrackerProvider,
+    opts: BuildDmnMcpServerOpts = {},
+): Promise<void> {
+    const server = buildDmnMcpServer(tracker, opts);
     const transport = new StdioServerTransport();
     await server.connect(transport);
 }
