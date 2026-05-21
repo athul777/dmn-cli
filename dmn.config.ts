@@ -23,6 +23,8 @@ const config: DmnConfig = {
     devServers: [],
 
     template: "render",
+
+    vcs: { type: "github" },
 };
 
 export default config;

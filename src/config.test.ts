@@ -193,8 +193,52 @@ describe("getConfig", () => {
             lintCmd: "",
             devServers: [],
             template: "render",
+            vcs: { type: "github" },
         };
         _setConfigForTests(fake);
         expect(getConfig()).toBe(fake);
+    });
+});
+
+describe("vcs field", () => {
+    test("defaults to { type: 'github' } when omitted (backwards-compat with pre-POR-205 configs)", async () => {
+        await writeConfigFile(VALID_LITERAL_CONFIG);
+        const cfg = await loadConfig(tempDir);
+        expect(cfg.vcs).toEqual({ type: "github" });
+    });
+
+    test("accepts an explicit { type: 'github' }", async () => {
+        await writeConfigFile(
+            VALID_LITERAL_CONFIG.replace(
+                "template: \"render\",",
+                "template: \"render\",\n    vcs: { type: \"github\" },",
+            ),
+        );
+        const cfg = await loadConfig(tempDir);
+        expect(cfg.vcs).toEqual({ type: "github" });
+    });
+
+    test("rejects an unknown vcs.type", async () => {
+        await writeConfigFile(
+            VALID_LITERAL_CONFIG.replace(
+                "template: \"render\",",
+                "template: \"render\",\n    vcs: { type: \"bitbucket\" },",
+            ),
+        );
+        await expect(loadConfig(tempDir)).rejects.toThrow(
+            /vcs\.type must be one of 'github', 'gitlab', 'gitea'/,
+        );
+    });
+
+    test("rejects a non-object vcs value", async () => {
+        await writeConfigFile(
+            VALID_LITERAL_CONFIG.replace(
+                "template: \"render\",",
+                "template: \"render\",\n    vcs: \"github\",",
+            ),
+        );
+        await expect(loadConfig(tempDir)).rejects.toThrow(
+            /'vcs' must be an object with a 'type' field/,
+        );
     });
 });

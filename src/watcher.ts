@@ -16,6 +16,7 @@
 
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
+import type { VcsProvider } from "./vcs/types.ts";
 
 export const DEFAULT_STATUS_FILE = ".dmn-status.json";
 export const DEFAULT_VERDICT_FILE = ".dmn-review-verdict";
@@ -140,88 +141,24 @@ function looksTransient(error: string): boolean {
  * Discover the PR number opened by /implement after a successful run.
  * Used to feed the review container.
  *
- * Two-probe strategy:
+ * Two-probe strategy, dispatched through the configured VcsProvider so
+ * non-GitHub backends pick up the same fallback semantics:
  *  1. Exact branch-slug match (fast path — works when agent follows naming convention)
  *  2. Title search by Linear ID (fallback — handles fork PRs and non-standard branch names)
  *
  * Returns null only when both probes find nothing.
  */
 export async function discoverPrNumber(
+    vcs: VcsProvider,
     branch: string,
-    repoRoot: string,
     opts: {
         /** Linear issue ID (e.g. "POR-250") — enables title-search fallback. */
         linearId?: string;
-        spawn?: (
-            cmd: string[],
-            opts: { cwd: string },
-        ) => Promise<{ exitCode: number; stdout: string }>;
     } = {},
 ): Promise<number | null> {
-    const spawn = opts.spawn ?? defaultSpawn;
-
-    // gh exits non-zero and prints "API rate limit" when the GitHub GraphQL
-    // quota is exhausted. Retry with exponential backoff before giving up so
-    // a rate-limited discovery doesn't count as a false "no PR found" strike.
-    const spawnWithRetry = async (cmd: string[]): Promise<{ exitCode: number; stdout: string }> => {
-        for (let attempt = 0; attempt < 4; attempt++) {
-            const result = await spawn(cmd, { cwd: repoRoot });
-            if (result.exitCode === 0) return result;
-            const isRateLimit = /rate.?limit|secondary rate/i.test(result.stdout);
-            if (!isRateLimit || attempt === 3) return result;
-            const ms = 30_000 * Math.pow(2, attempt);
-            await new Promise((r) => setTimeout(r, ms));
-        }
-        return { exitCode: 1, stdout: "" };
-    };
-
-    // Primary probe: REST API by branch head — separate rate-limit pool from
-    // GraphQL, so a depleted GraphQL quota does not block PR discovery.
-    // Query params are embedded in the URL path because `gh api` only expands
-    // {owner}/{repo} template variables in the URL, not in -f field values.
-    const headResult = await spawnWithRetry(
-        ["gh", "api",
-            `repos/{owner}/{repo}/pulls?head={owner}:${branch}&state=open`,
-            "--jq", ".[0].number"],
-    );
-    if (headResult.exitCode === 0) {
-        const num = parseInt(headResult.stdout.trim(), 10);
-        if (!isNaN(num)) return num;
-    }
-
-    // Fallback: title search by Linear ID — handles cross-fork PRs (where
-    // `--head` shows "<fork-owner>/<branch>") and agents that diverge from
-    // the slug naming convention.
+    const byBranch = await vcs.findPrForBranch(branch);
+    if (byBranch !== null) return byBranch.number;
     if (!opts.linearId) return null;
-    const searchResult = await spawnWithRetry(
-        ["gh", "pr", "list", "--state", "open", "--search", opts.linearId, "--json", "number", "--limit", "1"],
-    );
-    if (searchResult.exitCode !== 0) return null;
-    try {
-        const arr = JSON.parse(searchResult.stdout) as Array<{ number: number }>;
-        return arr[0]?.number ?? null;
-    } catch {
-        return null;
-    }
-}
-
-async function defaultSpawn(
-    cmd: string[],
-    opts: { cwd: string },
-): Promise<{ exitCode: number; stdout: string }> {
-    const proc = Bun.spawn(cmd, {
-        cwd: opts.cwd,
-        stdout: "pipe",
-        stderr: "pipe",
-    });
-    // Capture both streams — gh writes rate-limit errors to stderr, but the
-    // retry check in spawnWithRetry reads only `stdout`. Concatenating stderr
-    // into stdout makes rate-limit messages visible to the retry heuristic
-    // regardless of which stream gh uses for a given error.
-    const [stdout, stderr] = await Promise.all([
-        new Response(proc.stdout).text(),
-        new Response(proc.stderr).text(),
-    ]);
-    const exitCode = await proc.exited;
-    return { exitCode, stdout: stdout + stderr };
+    const bySearch = await vcs.findPrForIssueId(opts.linearId);
+    return bySearch?.number ?? null;
 }

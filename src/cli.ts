@@ -49,6 +49,7 @@ import {
     formatValidationReport,
     validatePhasePlan,
 } from "./validate-plan.ts";
+import { createVcsProvider, type VcsProvider } from "./vcs/index.ts";
 
 function orchestratorLabels(): string[] {
     const p = getConfig().labelPrefix;
@@ -442,6 +443,7 @@ async function executeRunLive(taskIds: string[]): Promise<number> {
         linearApiKey: ctx.linearApiKey,
         linear: ctx.linear,
         executor: ctx.executor,
+        vcs: ctx.vcs,
     });
 
     return await finalizeRun({ run, result, projectId: null, linear: ctx.linear, issueRefs });
@@ -590,6 +592,7 @@ async function executePhaseRunLive(projectId: string): Promise<number> {
         linearApiKey: ctx.linearApiKey,
         linear: ctx.linear,
         executor: ctx.executor,
+        vcs: ctx.vcs,
         projectId,
     });
 
@@ -613,6 +616,8 @@ type RunContext = {
     linear: LinearClient;
     /** Agent CLI executor built from DmnConfig.executor + process env. */
     executor: AgentExecutor;
+    /** VCS provider (GitHub today; GitLab/Gitea later) for PR operations. */
+    vcs: VcsProvider;
 };
 
 type RunContextErr = { ok: false; exitCode: number };
@@ -667,6 +672,7 @@ async function prepareRunContext(): Promise<RunContext | RunContextErr> {
         claudeOauthToken,
         claudeConfigFile: DEFAULT_CLAUDE_CONFIG_FILE,
     });
+    const vcs = createVcsProvider(getConfig().vcs ?? { type: "github" }, { cwd: repoRoot });
 
     return {
         ok: true,
@@ -676,6 +682,7 @@ async function prepareRunContext(): Promise<RunContext | RunContextErr> {
         linearApiKey,
         linear: { token: linearToken },
         executor,
+        vcs,
     };
 }
 
@@ -689,6 +696,8 @@ type RunLoopArgs = {
     linear: LinearClient;
     /** Agent CLI executor built once per run from the resolved DmnConfig + env. */
     executor: AgentExecutor;
+    /** VCS provider built once per run from the resolved DmnConfig + env. */
+    vcs: VcsProvider;
     /** When set, the run loop re-checks the Linear project after each done task
      *  and adds any newly Queued issues (dynamically spawned by agents). */
     projectId?: string;
@@ -738,6 +747,7 @@ async function runLoop(args: RunLoopArgs): Promise<RunLoopResult> {
             linearApiKey: args.linearApiKey,
             linear,
             executor: args.executor,
+            vcs: args.vcs,
         });
         if (result.result === "done") {
             next.status = "done";
@@ -1011,6 +1021,8 @@ type ExecuteTaskArgs = {
      *  the spawn call so a single config decides the executor for every
      *  container spawned in this run. */
     executor: AgentExecutor;
+    /** VCS provider (GitHub today) for PR discovery / open / review operations. */
+    vcs: VcsProvider;
 };
 
 type TaskFailure =
@@ -1121,7 +1133,7 @@ type CycleResult =
 async function runOneCycle(
     args: ExecuteTaskArgs & { skipImplement?: boolean },
 ): Promise<CycleResult> {
-    const { task, run, repoRoot } = args;
+    const { task, run, repoRoot, vcs } = args;
     const skipImplement = args.skipImplement ?? false;
     const slug = task.slug;
     const worktreeDir = join(repoRoot, ".worktrees", slug);
@@ -1165,7 +1177,7 @@ async function runOneCycle(
         // so the cycle retries without burning a strike.
         prNumber = null;
         for (let attempt = 0; attempt < 4; attempt++) {
-            prNumber = await discoverPrNumber(slug, repoRoot, { linearId: task.id });
+            prNumber = await discoverPrNumber(vcs, slug, { linearId: task.id });
             if (prNumber !== null) break;
             if (attempt < 3) {
                 const ms = 30_000 * Math.pow(2, attempt);
@@ -1187,7 +1199,7 @@ async function runOneCycle(
         // Review-only path: implement already ran in a prior session. Discover
         // the PR if not already stored, then go straight to review.
         if (prNumber === null) {
-            prNumber = await discoverPrNumber(slug, repoRoot, { linearId: task.id });
+            prNumber = await discoverPrNumber(vcs, slug, { linearId: task.id });
             if (prNumber === null) {
                 return {
                     outcome: "transient",

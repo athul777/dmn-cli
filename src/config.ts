@@ -48,6 +48,17 @@ export type ExecutorConfig = {
     effort?: string;
 };
 
+/**
+ * VCS provider selection. GitHub is the only implemented backend today;
+ * `gitlab` and `gitea` are placeholders so a typo at config time fails fast
+ * (instead of silently falling back to GitHub) and so consumer code can
+ * narrow on `config.vcs.type` once the other providers land.
+ */
+export type VcsConfig =
+    | { type: "github" }
+    | { type: "gitlab" }
+    | { type: "gitea" };
+
 export type DmnConfig = {
     /** Stable slug used in the per-project state dir (~/.dmn/<projectName>/). */
     projectName: string;
@@ -83,6 +94,12 @@ export type DmnConfig = {
     /** Selects which agent CLI runs inside the container. Optional —
      *  defaults to `{ type: "claude-code" }` when unset. */
     executor?: ExecutorConfig;
+    /**
+     * VCS provider behind PR / branch / review operations. Optional —
+     * defaults to `{ type: "github" }` when omitted, preserving the
+     * pre-POR-205 GitHub-hardcoded behaviour.
+     */
+    vcs?: VcsConfig;
 };
 
 let _loaded: DmnConfig | null = null;
@@ -215,6 +232,23 @@ function validateConfig(
         if (ex.type !== "claude-code") {
             throw new Error(
                 `dmn.config.ts at ${configPath}: executor.type must be 'claude-code' (got ${JSON.stringify(ex.type)}).`,
+            );
+        }
+    }
+    // Default `vcs` to GitHub when omitted so configs predating POR-205
+    // continue to work unmodified.
+    if (raw.vcs === undefined) {
+        raw.vcs = { type: "github" };
+    } else {
+        const v = raw.vcs as { type?: unknown };
+        if (!v || typeof v !== "object") {
+            throw new Error(
+                `dmn.config.ts at ${configPath}: 'vcs' must be an object with a 'type' field.`,
+            );
+        }
+        if (v.type !== "github" && v.type !== "gitlab" && v.type !== "gitea") {
+            throw new Error(
+                `dmn.config.ts at ${configPath}: vcs.type must be one of 'github', 'gitlab', 'gitea' (got ${JSON.stringify(v.type)}).`,
             );
         }
     }
