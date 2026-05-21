@@ -1127,6 +1127,24 @@ async function executeTask(args: ExecuteTaskArgs): Promise<TaskResult> {
         return { result: "needs_human", failure: { kind: "strikes", strikes: 1 } };
     }
 
+    const discoverPrWithRetry = async (): Promise<number | null> => {
+        let pr: number | null = null;
+        for (let attempt = 0; attempt < PR_DISCOVERY_ATTEMPTS; attempt++) {
+            pr = await discoverPrNumber(args.vcs, slug, { linearId: task.id });
+            if (pr !== null) return pr;
+            if (attempt < PR_DISCOVERY_ATTEMPTS - 1) {
+                const ms = 30_000 * Math.pow(2, attempt);
+                console.log(
+                    `[${task.id}] PR not found after implement ok; waiting ${
+                        Math.round(ms / 1000)
+                    }s before rediscovery attempt ${attempt + 2}/${PR_DISCOVERY_ATTEMPTS} (possible rate-limit)`,
+                );
+                await sleep(ms);
+            }
+        }
+        return null;
+    };
+
     // Translate task.status === "needs_review" into "skip ahead to the first
     // review-like step". The review step consumes pr_number — discover it now.
     let startStepIndex = 0;
@@ -1139,7 +1157,10 @@ async function executeTask(args: ExecuteTaskArgs): Promise<TaskResult> {
             startStepIndex = reviewIdx;
             let pr: number | null = task.pr_number;
             if (pr === null) {
-                pr = await discoverPrNumber(args.vcs, slug, { linearId: task.id });
+                // Reuse the same retry helper the workflow loop uses so a
+                // single rate-limit blip on a "needs_review at snapshot
+                // time" task doesn't escalate straight to needs_human.
+                pr = await discoverPrWithRetry();
                 if (pr === null) {
                     task.last_error =
                         "could not discover PR for review-only task (needs_review at snapshot time)";
@@ -1224,24 +1245,6 @@ async function executeTask(args: ExecuteTaskArgs): Promise<TaskResult> {
         };
     };
 
-    const discoverPrWithRetry = async (): Promise<number | null> => {
-        let pr: number | null = null;
-        for (let attempt = 0; attempt < PR_DISCOVERY_ATTEMPTS; attempt++) {
-            pr = await discoverPrNumber(args.vcs, slug, { linearId: task.id });
-            if (pr !== null) return pr;
-            if (attempt < PR_DISCOVERY_ATTEMPTS - 1) {
-                const ms = 30_000 * Math.pow(2, attempt);
-                console.log(
-                    `[${task.id}] PR not found after implement ok; waiting ${
-                        Math.round(ms / 1000)
-                    }s before rediscovery attempt ${attempt + 2}/${PR_DISCOVERY_ATTEMPTS} (possible rate-limit)`,
-                );
-                await sleep(ms);
-            }
-        }
-        return null;
-    };
-
     const result = await executeWorkflow({
         workflow,
         linearId: task.id,
@@ -1257,6 +1260,13 @@ async function executeTask(args: ExecuteTaskArgs): Promise<TaskResult> {
                     task.pr_number = outputs.pr_number;
                     await writeActiveRun(run);
                 }
+            },
+            onStrike: async () => {
+                // Each step strike bumps the task-level attempts counter so
+                // `dmn status` reflects how many persistent failures the
+                // orchestrator has accumulated across the workflow.
+                task.attempts++;
+                await writeActiveRun(run);
             },
             transientBaseBackoffMs: TRANSIENT_BASE_BACKOFF_MS,
         },

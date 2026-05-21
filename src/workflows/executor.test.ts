@@ -220,6 +220,36 @@ describe("executeWorkflow — retry policy", () => {
         }
     });
 
+    test("onStrike fires once per persistent failure, after the strike counter ticks", async () => {
+        // Regression for the dropped `task.attempts` bump — production wires
+        // onStrike to `task.attempts++` so `dmn status` reflects how many
+        // strikes the workflow has incurred.
+        const wf = workflow();
+        wf.steps[0].retry_policy.max_strikes = 3;
+        const observed: Array<{ step: string; stepStrikes: number }> = [];
+        const runStep: StepRunner = async () => ({ outcome: "failed", error: "x" });
+        const result = await executeWorkflow({
+            workflow: wf,
+            linearId: "POR-1",
+            deps: {
+                runStep,
+                discoverPr: async () => 1,
+                sleep: noSleep,
+                onStrike: async (info) => {
+                    observed.push(info);
+                },
+            },
+        });
+        expect(result.result).toBe("needs_human");
+        // Three strikes incurred → three onStrike calls, each carrying the
+        // updated step-level counter.
+        expect(observed).toEqual([
+            { step: "implement", stepStrikes: 1 },
+            { step: "implement", stepStrikes: 2 },
+            { step: "implement", stepStrikes: 3 },
+        ]);
+    });
+
     test("a strike resets the transient counter so the next attempt has a full budget", async () => {
         let attempts = 0;
         const wf = workflow();

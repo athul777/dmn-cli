@@ -78,6 +78,11 @@ export type WorkflowExecutorDeps = {
     /** Called after each step that produced new outputs. Production binds
      *  this to writeActiveRun so `task.pr_number` is persisted. */
     onOutputs?: (outputs: WorkflowOutputs) => Promise<void>;
+    /** Called whenever a step strike is incurred. Production binds this
+     *  to incrementing `task.attempts` so `dmn status` reflects how many
+     *  persistent failures the workflow has seen. Fired once per strike,
+     *  after the strike counter is bumped. */
+    onStrike?: (info: { step: string; stepStrikes: number }) => Promise<void>;
     /** Base backoff for transient retries (ms). Default 30_000. */
     transientBaseBackoffMs?: number;
 };
@@ -256,6 +261,7 @@ async function runStepWithRetry(args: {
             return { kind: "changes_needed", lastError: r.error };
         }
         strikes++;
+        if (deps.onStrike) await deps.onStrike({ step: step.name, stepStrikes: strikes });
         // A fresh strike resets the transient counter — the next attempt
         // is a new lineage, not a continuation of the prior transient chain.
         transientRetries = 0;
