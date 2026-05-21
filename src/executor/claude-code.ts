@@ -166,9 +166,10 @@ export function buildClaudeDockerRunArgs(
     if (task.taskType === "implement") {
         if (task.devServers.length > 0) {
             for (const ds of task.devServers) {
-                const port = ds.port ?? derivePortFromUrl(ds.url);
-                if (port !== null) {
-                    cmd.push("-p", `${port}:${port}`);
+                const containerPort = ds.port ?? derivePortFromUrl(ds.url);
+                if (containerPort !== null) {
+                    const hostPort = ds.hostPort ?? containerPort;
+                    cmd.push("-p", `${hostPort}:${containerPort}`);
                 }
             }
         } else if (task.publishDevPort) {

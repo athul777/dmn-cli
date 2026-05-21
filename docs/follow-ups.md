@@ -26,8 +26,3 @@ title + the trigger that promotes it from backlog to active.
   image, published ports, and `DMN_TASK_TYPE=implement` env. Trigger: the
   next time a consumer adds dmn and wants to verify the spawn shape
   without inspecting source.
-- **Per-project dev-server ports** — when two orchestrators run in parallel
-  they currently fight over port 5173. Allocate ports per project (e.g.
-  derive offsets from `dmn.config.ts`) or skip publishing entirely when
-  the host already has a dev server bound. Trigger: smoke test 4 hits the
-  port collision in practice.

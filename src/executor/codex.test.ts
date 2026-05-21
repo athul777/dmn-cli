@@ -104,6 +104,73 @@ describe("buildCodexDockerRunArgs — implement task", () => {
         expect(cmd[portFlagPositions[1] + 1]).toBe("3001:3001");
     });
 
+    test("uses hostPort:port mapping when hostPort is set, leaving the in-container port intact", () => {
+        const cmd = buildCodexDockerRunArgs(
+            {
+                ...baseImplementArgs,
+                publishDevPort: false,
+                devServers: [
+                    {
+                        url: "http://localhost:5173/",
+                        startCmd: "bun run dev",
+                        port: 5173,
+                        hostPort: 25173,
+                    },
+                ],
+            },
+            {},
+        );
+        expect(cmd).toContain("-p");
+        expect(cmd).toContain("25173:5173");
+        expect(cmd).not.toContain("5173:5173");
+    });
+
+    test("two parallel project configs with distinct hostPorts publish to non-overlapping host ports", () => {
+        const projectA: ExecutorTaskArgs = {
+            ...baseImplementArgs,
+            containerName: "dmn-PLX-1-implement",
+            publishDevPort: false,
+            devServers: [
+                { url: "http://localhost:5173/", startCmd: "bun run dev", port: 5173, hostPort: 25173 },
+            ],
+        };
+        const projectB: ExecutorTaskArgs = {
+            ...baseImplementArgs,
+            containerName: "dmn-MAN-1-implement",
+            publishDevPort: false,
+            devServers: [
+                { url: "http://localhost:5173/", startCmd: "bun run dev", port: 5173, hostPort: 35173 },
+            ],
+        };
+        const cmdA = buildCodexDockerRunArgs(projectA, {});
+        const cmdB = buildCodexDockerRunArgs(projectB, {});
+        const hostPortsOf = (cmd: string[]) =>
+            cmd
+                .map((tok, i) => (tok === "-p" ? cmd[i + 1] : null))
+                .filter((v): v is string => v !== null)
+                .map((m) => m.split(":")[0]);
+        const aHostPorts = hostPortsOf(cmdA);
+        const bHostPorts = hostPortsOf(cmdB);
+        expect(aHostPorts).toEqual(["25173"]);
+        expect(bHostPorts).toEqual(["35173"]);
+        const overlap = aHostPorts.filter((p) => bHostPorts.includes(p));
+        expect(overlap).toEqual([]);
+    });
+
+    test("hostPort falls back to container port when omitted (backwards compatible default)", () => {
+        const cmd = buildCodexDockerRunArgs(
+            {
+                ...baseImplementArgs,
+                publishDevPort: false,
+                devServers: [
+                    { url: "http://localhost:5173/", startCmd: "bun run dev", port: 5173 },
+                ],
+            },
+            {},
+        );
+        expect(cmd).toContain("5173:5173");
+    });
+
     test("forwards OPENAI_API_KEY when set on the executor opts", () => {
         const cmd = buildCodexDockerRunArgs(baseImplementArgs, {
             openaiApiKey: "sk-openai-xxx",

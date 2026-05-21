@@ -51,11 +51,19 @@ const config: DmnConfig = {
     // the app. Empty means no dev server is needed. The orchestrator
     // publishes each declared port back to the host so browser-based
     // verification flows can hit the running app.
+    //
+    // If you run more than one dmn consumer on the same host (e.g. two
+    // projects with implement tasks in flight at the same time), give
+    // each project a distinct `hostPort` so the `-p HOST:CONTAINER`
+    // mappings don't collide. `port` stays at whatever the dev server
+    // actually binds to inside the container; `hostPort` is the only
+    // value the host sees.
     devServers: [
         // {
         //     url: "http://localhost:5173/",
         //     startCmd: "bun run dev",
         //     port: 5173,
+        //     // hostPort: 25173, // uncomment + pick a project-unique port to coexist with another dmn consumer
         // },
     ],
 

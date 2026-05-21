@@ -17,11 +17,23 @@ export type DevServerConfig = {
     /** Shell command the runner entrypoint runs to start the server. */
     startCmd: string;
     /**
-     * Host port to publish. When omitted, the orchestrator derives the
-     * port from `url` so the simple case (`http://localhost:5173/`) needs
-     * no duplication.
+     * In-container port the dev server binds to. When omitted, the
+     * orchestrator derives it from `url` so the simple case
+     * (`http://localhost:5173/`) needs no duplication.
      */
     port?: number;
+    /**
+     * Host-side port to publish (the left half of `-p HOST:CONTAINER`).
+     * When omitted, defaults to `port` — preserving the historical
+     * behaviour where host and container ports are equal.
+     *
+     * Set this to a project-unique value when more than one dmn consumer
+     * runs on the same host: two projects defaulting to port 5173 will
+     * collide on the host side, but each can publish its in-container
+     * 5173 to a distinct host port (e.g. 25173 and 35173) and run in
+     * parallel.
+     */
+    hostPort?: number;
 };
 
 export type BaseBranchConfig =
