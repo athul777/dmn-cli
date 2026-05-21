@@ -126,6 +126,15 @@ export interface TrackerProvider {
 
     createIssue(input: CreateIssueInput): Promise<Issue>;
     updateIssue(id: string, patch: UpdateIssuePatch): Promise<Issue>;
+
+    /** Replace the blocker edge set for an issue. Optional because not
+     *  every tracker exposes a typed blocker-relation API — Linear has
+     *  native blocker edges (a follow-up provider patch); the local
+     *  tracker (POR-202) persists them in the on-disk record. The MCP
+     *  `dmn_link_blocker` / `dmn_unlink_blocker` tools refuse to run
+     *  against a provider that omits this method, rather than silently
+     *  scribbling the new list into the issue description. */
+    setBlockers?(id: string, blockers: string[]): Promise<Issue>;
 }
 
 /**
