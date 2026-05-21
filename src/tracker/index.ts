@@ -3,13 +3,15 @@
 // cli.ts and snapshot.ts have a single seam to call when picking up a
 // task.
 //
-// Linear is the only concrete provider today (POR-201). The local
-// file-backed provider lands in POR-202; until then the factory throws a
-// clear "not yet implemented" error so the seam is observable in tests
-// and consumers do not silently fall back to direct linear.ts calls.
+// Two concrete providers live behind the seam today: `LinearTrackerProvider`
+// (POR-201) for remote Linear-backed projects and `LocalTrackerProvider`
+// (POR-202) for file-backed `.dmn/` repos. Adding a new tracker (Jira,
+// GitHub Issues, Plane, …) is a new case here plus a class implementing
+// the interface — no other call sites change.
 
 import type { DmnConfig } from "../config.ts";
 import { LinearTrackerProvider } from "./linear.ts";
+import { LocalTrackerProvider } from "./local.ts";
 import {
     DEFAULT_LINEAR_STATUS_MAP,
     DEFAULT_LOCAL_STATUS_MAP,
@@ -24,6 +26,9 @@ export type TrackerEnv = {
     /** Personal-token / OAuth token for the remote tracker (Linear,
      *  Jira, etc.). Unused by the local provider. */
     apiKey?: string;
+    /** Repo root containing `.dmn/` for the local tracker. Defaults to
+     *  `process.cwd()` when omitted. Unused by remote providers. */
+    repoRoot?: string;
 };
 
 /** Default tracker type when DmnConfig.tracker is unset — preserves the
@@ -51,11 +56,11 @@ export function loadTracker(
         }
         case "local": {
             const statusMap: StatusMap = tc.statusMap ?? DEFAULT_LOCAL_STATUS_MAP;
-            // Concrete LocalTrackerProvider lands in POR-202.
-            void statusMap;
-            throw new Error(
-                "local tracker provider is not yet implemented; see POR-202.",
-            );
+            return new LocalTrackerProvider({
+                root: env.repoRoot ?? process.cwd(),
+                teamKey: config.linearTeamKey,
+                statusMap,
+            });
         }
         default: {
             // Exhaustiveness check — when a new tracker type is added to
@@ -82,3 +87,4 @@ export {
     DEFAULT_LOCAL_STATUS_MAP,
 } from "./types.ts";
 export { LinearTrackerProvider } from "./linear.ts";
+export { LocalTrackerProvider } from "./local.ts";
