@@ -589,3 +589,46 @@ describe("dmn issue list — Linear-shaped tracker without --project", () => {
         expect(sink.stderr.join("\n")).toMatch(/--project is required/);
     });
 });
+
+describe("dmn issue — flag-parser edge cases", () => {
+    let root: string;
+    let tracker: LocalTrackerProvider;
+
+    beforeEach(async () => {
+        root = await makeRepo();
+        tracker = new LocalTrackerProvider({ root, teamKey: "TEST" });
+        await tracker.createIssue({
+            title: "first issue",
+            status: "queued",
+            project: "proj-a",
+        });
+    });
+
+    afterEach(async () => {
+        await rmrf(root);
+    });
+
+    test("dangling --status with no value exits 3 instead of silently no-op'ing", async () => {
+        const sink = makeSink();
+        const code = await issueCmd(
+            ["update", "TEST-1", "--status"],
+            tracker,
+            sink.io,
+        );
+        expect(code).toBe(EXIT_VALIDATION);
+        expect(sink.stderr.join("\n")).toMatch(/--status requires a value/);
+        const after = await tracker.getIssue("TEST-1");
+        expect(after.status).toBe("queued");
+    });
+
+    test("dangling --label as last arg exits 3", async () => {
+        const sink = makeSink();
+        const code = await issueCmd(
+            ["update", "TEST-1", "--label"],
+            tracker,
+            sink.io,
+        );
+        expect(code).toBe(EXIT_VALIDATION);
+        expect(sink.stderr.join("\n")).toMatch(/--label requires a value/);
+    });
+});

@@ -107,6 +107,14 @@ export interface TrackerProvider {
      *  in-progress in a parallel session, …). */
     listProjectIssues(projectId: string): Promise<Issue[]>;
 
+    /** List every issue the provider can see, regardless of project.
+     *  Optional because some trackers (Linear) only expose project-scoped
+     *  listing APIs; file-backed providers can enumerate the whole tree.
+     *  The `dmn issue list` CLI feature-detects this method (rather than
+     *  branching on provider class) to decide whether `--project` is
+     *  required. */
+    listAllIssues?(): Promise<Issue[]>;
+
     /** Fetch one issue by its public identifier. */
     getIssue(id: string): Promise<Issue>;
 

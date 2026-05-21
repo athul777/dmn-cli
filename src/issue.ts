@@ -19,7 +19,6 @@ import { promises as fs } from "node:fs";
 import { spawnSync } from "node:child_process";
 import * as os from "node:os";
 import * as path from "node:path";
-import { LocalTrackerProvider } from "./tracker/local.ts";
 import type {
     CanonicalStatus,
     CreateIssueInput,
@@ -75,7 +74,7 @@ Usage:
   dmn issue update <id> [--status X] [--label +foo]        non-interactive partial update
                         [--label -bar] [--title T]
                         [--description D] [--assignee A]
-                        [--project P] [--milestone M]
+                        [--milestone M]
   dmn issue transition <id> <canonical-status>             alias: update --status <canonical>
   dmn issue comment <id> <body>                            post a comment on the issue
 
@@ -139,12 +138,23 @@ type ParsedArgs = {
     bools: Set<string>;
 };
 
+class ArgParseError extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = "ArgParseError";
+    }
+}
+
 /** Lightweight argv parser scoped to the `issue` subcommand. Supports
  *  `--key value`, `--key=value`, and `--bool` (when listed in
  *  `booleanFlags`). Repeated `--key` values accumulate into an array so
  *  `dmn issue update <id> --label +foo --label -bar` round-trips both
  *  ops. The shared `parseArgv` in `cli.ts` can't do this — it discards
- *  flag values entirely. */
+ *  flag values entirely. A non-boolean flag with no following value
+ *  raises `ArgParseError` rather than silently no-op'ing — otherwise
+ *  `dmn issue update TEST-1 --status` would land in `bools`, vanish from
+ *  `getFlagOnce`, and the command would print `updated TEST-1` with no
+ *  change applied. */
 function parseSubArgs(args: string[], booleanFlags: Set<string>): ParsedArgs {
     const positional: string[] = [];
     const flags = new Map<string, string[]>();
@@ -166,13 +176,32 @@ function parseSubArgs(args: string[], booleanFlags: Set<string>): ParsedArgs {
         }
         const next = args[i + 1];
         if (next === undefined) {
-            bools.add(a);
-            continue;
+            throw new ArgParseError(`flag ${a} requires a value`);
         }
         appendFlag(flags, a, next);
         i++;
     }
     return { positional, flags, bools };
+}
+
+/** Wrap `parseSubArgs` with the standard error-to-exit-code translation
+ *  every subcommand needs. Returns either the parsed args or an exit
+ *  code; subcommands branch on the discriminant and return immediately
+ *  on the error path. */
+function tryParseSubArgs(
+    args: string[],
+    booleanFlags: Set<string>,
+    io: IssueIO,
+): { ok: true; parsed: ParsedArgs } | { ok: false; code: number } {
+    try {
+        return { ok: true, parsed: parseSubArgs(args, booleanFlags) };
+    } catch (e) {
+        if (e instanceof ArgParseError) {
+            io.err(`error: ${e.message}`);
+            return { ok: false, code: EXIT_VALIDATION };
+        }
+        throw e;
+    }
 }
 
 function appendFlag(flags: Map<string, string[]>, k: string, v: string): void {
@@ -196,7 +225,9 @@ async function issueNew(
     tracker: TrackerProvider,
     io: IssueIO,
 ): Promise<number> {
-    const parsed = parseSubArgs(args, new Set(["--json"]));
+    const r = tryParseSubArgs(args, new Set(["--json"]), io);
+    if (!r.ok) return r.code;
+    const parsed = r.parsed;
     const editFn = io.edit ?? defaultEditor;
     let edited: string;
     try {
@@ -245,7 +276,9 @@ async function issueList(
     tracker: TrackerProvider,
     io: IssueIO,
 ): Promise<number> {
-    const parsed = parseSubArgs(args, new Set(["--json"]));
+    const r = tryParseSubArgs(args, new Set(["--json"]), io);
+    if (!r.ok) return r.code;
+    const parsed = r.parsed;
     const statusFilter = getFlagOnce(parsed, "--status");
     if (statusFilter !== undefined && !isCanonicalStatus(statusFilter)) {
         io.err(
@@ -262,12 +295,13 @@ async function issueList(
     try {
         if (projectFilter !== undefined) {
             issues = await tracker.listProjectIssues(projectFilter);
-        } else if (tracker instanceof LocalTrackerProvider) {
+        } else if (typeof tracker.listAllIssues === "function") {
             issues = await tracker.listAllIssues();
         } else {
             io.err(
                 `error: --project is required for the '${tracker.type}' tracker; ` +
-                    `cross-project listing is only supported by the local tracker.`,
+                    `cross-project listing is only supported by trackers that ` +
+                    `implement listAllIssues().`,
             );
             return EXIT_VALIDATION;
         }
@@ -309,7 +343,9 @@ async function issueShow(
     tracker: TrackerProvider,
     io: IssueIO,
 ): Promise<number> {
-    const parsed = parseSubArgs(args, new Set(["--json"]));
+    const r = tryParseSubArgs(args, new Set(["--json"]), io);
+    if (!r.ok) return r.code;
+    const parsed = r.parsed;
     const id = parsed.positional[0];
     if (!id) {
         io.err("error: dmn issue show requires <id>");
@@ -351,7 +387,9 @@ async function issueEdit(
     tracker: TrackerProvider,
     io: IssueIO,
 ): Promise<number> {
-    const parsed = parseSubArgs(args, new Set());
+    const r = tryParseSubArgs(args, new Set(), io);
+    if (!r.ok) return r.code;
+    const parsed = r.parsed;
     const id = parsed.positional[0];
     if (!id) {
         io.err("error: dmn issue edit requires <id>");
@@ -447,7 +485,9 @@ async function issueUpdate(
     tracker: TrackerProvider,
     io: IssueIO,
 ): Promise<number> {
-    const parsed = parseSubArgs(args, new Set());
+    const r = tryParseSubArgs(args, new Set(), io);
+    if (!r.ok) return r.code;
+    const parsed = r.parsed;
     const id = parsed.positional[0];
     if (!id) {
         io.err("error: dmn issue update requires <id>");
@@ -515,7 +555,9 @@ async function issueTransition(
     tracker: TrackerProvider,
     io: IssueIO,
 ): Promise<number> {
-    const parsed = parseSubArgs(args, new Set());
+    const r = tryParseSubArgs(args, new Set(), io);
+    if (!r.ok) return r.code;
+    const parsed = r.parsed;
     const id = parsed.positional[0];
     const target = parsed.positional[1];
     if (!id || !target) {
@@ -548,7 +590,9 @@ async function issueComment(
     tracker: TrackerProvider,
     io: IssueIO,
 ): Promise<number> {
-    const parsed = parseSubArgs(args, new Set());
+    const r = tryParseSubArgs(args, new Set(), io);
+    if (!r.ok) return r.code;
+    const parsed = r.parsed;
     const id = parsed.positional[0];
     if (!id) {
         io.err("error: dmn issue comment requires <id> <body>");
