@@ -32,6 +32,22 @@ export type BrowserVerificationConfig = {
     triggerGlobs: string[];
 };
 
+/** Executor selection — picks which agent CLI runs inside the container.
+ *  Optional in DmnConfig; defaults to `{ type: "claude-code" }` so existing
+ *  configs (and the dmn self-test config) continue to work unchanged. */
+export type ExecutorConfig = {
+    type: "claude-code";
+    /** Override the executor's default base image (e.g. when the project
+     *  ships a custom-built variant of `dmn-runner-base-claude`). */
+    imageName?: string;
+    /** Forwarded to the agent CLI inside the container. For claude-code,
+     *  this becomes `--model <id>`. */
+    model?: string;
+    /** Effort level forwarded to the agent CLI. For claude-code this
+     *  becomes `--effort <level>` (default: "max"). */
+    effort?: string;
+};
+
 export type DmnConfig = {
     /** Stable slug used in the per-project state dir (~/.dmn/<projectName>/). */
     projectName: string;
@@ -64,6 +80,9 @@ export type DmnConfig = {
     statusFile?: string;
     /** Review verdict filename. Default `.dmn-review-verdict`. */
     verdictFile?: string;
+    /** Selects which agent CLI runs inside the container. Optional —
+     *  defaults to `{ type: "claude-code" }` when unset. */
+    executor?: ExecutorConfig;
 };
 
 let _loaded: DmnConfig | null = null;
@@ -183,6 +202,19 @@ function validateConfig(
         if (typeof baseBranch.value !== "string" || baseBranch.value.length === 0) {
             throw new Error(
                 `dmn.config.ts at ${configPath}: baseBranch.value must be a non-empty string when baseBranch.source is 'literal'.`,
+            );
+        }
+    }
+    if (raw.executor !== undefined) {
+        const ex = raw.executor as { type?: unknown } | null;
+        if (!ex || typeof ex !== "object") {
+            throw new Error(
+                `dmn.config.ts at ${configPath}: 'executor' must be an object when present.`,
+            );
+        }
+        if (ex.type !== "claude-code") {
+            throw new Error(
+                `dmn.config.ts at ${configPath}: executor.type must be 'claude-code' (got ${JSON.stringify(ex.type)}).`,
             );
         }
     }

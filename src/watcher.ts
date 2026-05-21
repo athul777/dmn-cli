@@ -12,7 +12,7 @@
 // Default filenames are `.dmn-status.json` and `.dmn-review-verdict`;
 // projects can override via `statusFile` / `verdictFile` in
 // dmn.config.ts. The status JSON shape is defined by the runner
-// entrypoint (see dmn-runner-base) — keep this parser in sync.
+// entrypoint (see dmn-runner-common/lib/dispatcher.sh) — keep this parser in sync.
 
 import { promises as fs } from "node:fs";
 import { join } from "node:path";

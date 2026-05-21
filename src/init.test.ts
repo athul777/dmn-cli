@@ -97,7 +97,7 @@ function emptyArgv(flags: string[] = []): Argv {
 
 async function readPackageTemplate(name: string): Promise<string> {
     return await fs.readFile(
-        join(import.meta.dir, "..", "templates", name),
+        join(import.meta.dir, "..", "templates", "agents", "claude-code", name),
         "utf-8",
     );
 }

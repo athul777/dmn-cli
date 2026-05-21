@@ -38,12 +38,16 @@ bun install
 bun test                                 # confirm the 153-test baseline is green
 bun link                                 # registers `dmn` on PATH
 
-docker build -t dmn-runner-base dmn-runner-base/   # ~5–10 min, ~2.4 GB
+docker build -t dmn-runner-common dmn-runner-common/                    # ~5–10 min, ~2.0 GB
+docker build -t dmn-runner-base-claude dmn-runner-base-claude/          # seconds; adds the claude CLI
 ```
 
-The base image bakes in Bun, Playwright (for browser-verification), gh, jq,
-and the entrypoint script that mounts host config into the container. You
-only rebuild it when `dmn-runner-base/Dockerfile` changes.
+`dmn-runner-common` is the universal base (Ubuntu, gh, Bun, Playwright,
+the dispatcher script that mounts host config into the container) shared
+by every executor. `dmn-runner-base-claude` layers Anthropic's `claude`
+CLI on top; future executors (Codex, Aider, …) ship as sibling images
+that share the same common base. You only rebuild the common layer when
+its `Dockerfile` changes.
 
 ## Onboarding a new consumer project
 
@@ -54,7 +58,7 @@ A consumer needs four files:
    and adjust `projectName`, `linearTeamKey`, `runnerImage`, `devServers`,
    etc.
 2. **`.<project>-runner/Dockerfile`** — usually 5 lines, `FROM
-   dmn-runner-base` plus any project-specific tooling.
+   dmn-runner-base-claude` plus any project-specific tooling.
 3. **`.claude/commands/implement-container.md`** and
 4. **`.claude/commands/review-container.md`** — *do not hand-author*;
    `dmn init` renders them from dmn's bundled templates using your config.
@@ -209,7 +213,9 @@ that wouldn't have produced runnable work anyway. `dmn run --lint` and
 
 ```bash
 # Host setup (once)
-cd ~/Developer/projects/dmn && bun link && docker build -t dmn-runner-base dmn-runner-base/
+cd ~/Developer/projects/dmn && bun link
+docker build -t dmn-runner-common dmn-runner-common/
+docker build -t dmn-runner-base-claude dmn-runner-base-claude/
 cd ~/Developer/projects/portfolio/plexx && docker build -t plexx-runner .plexx-runner/
 
 # Env (in your shell rc)

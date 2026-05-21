@@ -1,19 +1,35 @@
 import { describe, expect, test } from "bun:test";
 import {
     addWorktree,
-    buildDockerRunArgs,
     buildGitWorktreeAddArgs,
     buildGitWorktreeRemoveArgs,
-    type DockerSpawnArgs,
     spawnContainer,
 } from "./spawner.ts";
+import type { AgentExecutor, ExecutorTaskArgs } from "./executor/types.ts";
 
-const baseImplementArgs: DockerSpawnArgs = {
-    image: "dmn-runner",
+// Minimal mock executor: spawnContainer delegates argv construction to the
+// executor and only owns process-spawn wiring + log piping. Tests here focus
+// on that wiring; the executor's own arg-builder logic is exercised in
+// src/executor/claude-code.test.ts.
+function mockExecutor(captured: { args?: ExecutorTaskArgs }): AgentExecutor {
+    return {
+        imageName: "mock-image",
+        templatePack: "mock",
+        buildRunArgs(task: ExecutorTaskArgs): string[] {
+            captured.args = task;
+            return ["docker", "run", "--rm", task.image];
+        },
+        async parseStatus() {
+            return { outcome: "ok", status: null, verdict: null };
+        },
+    };
+}
+
+const baseTaskArgs: ExecutorTaskArgs = {
+    image: "mock-runner",
     taskType: "implement",
     linearId: "POR-233",
     ghToken: "gh_xxx",
-    claudeDir: "/Users/athul/.claude",
     bunCacheDir: "/Users/athul/.bun/install/cache",
     worktreeDir: "/repo/.worktrees/por-233-pipeline",
     repoRoot: "/repo",
@@ -23,183 +39,6 @@ const baseImplementArgs: DockerSpawnArgs = {
     statusFile: ".dmn-status.json",
     verdictFile: ".dmn-review-verdict",
 };
-
-describe("buildDockerRunArgs — implement task", () => {
-    test("includes the standard mounts (workspace, repo-root, claude.json→tmp, bun cache)", () => {
-        const cmd = buildDockerRunArgs(baseImplementArgs);
-        expect(cmd).toContain("-v");
-        expect(cmd).toContain(
-            `${baseImplementArgs.worktreeDir}:/workspace`,
-        );
-        expect(cmd).toContain(
-            `${baseImplementArgs.repoRoot}:${baseImplementArgs.repoRoot}`,
-        );
-        expect(cmd).toContain(
-            `/Users/athul/.claude.json:/tmp/claude-host-config.json:ro`,
-        );
-        expect(cmd).not.toContain(
-            `${baseImplementArgs.claudeDir}:/home/dmn/.claude:ro`,
-        );
-        expect(cmd).toContain(
-            `${baseImplementArgs.bunCacheDir}:/home/dmn/.bun/install/cache`,
-        );
-    });
-
-    test("publishes 5173:5173 when publishDevPort is true and devServers is empty", () => {
-        const cmd = buildDockerRunArgs(baseImplementArgs);
-        const portIdx = cmd.indexOf("-p");
-        expect(portIdx).toBeGreaterThanOrEqual(0);
-        expect(cmd[portIdx + 1]).toBe("5173:5173");
-    });
-
-    test("does NOT publish 5173 when publishDevPort is false and devServers is empty", () => {
-        const cmd = buildDockerRunArgs({
-            ...baseImplementArgs,
-            publishDevPort: false,
-        });
-        expect(cmd).not.toContain("-p");
-        expect(cmd).not.toContain("5173:5173");
-    });
-
-    test("sets DMN_TASK_TYPE, LINEAR_ID, GH_TOKEN env vars", () => {
-        const cmd = buildDockerRunArgs(baseImplementArgs);
-        expect(cmd).toContain("DMN_TASK_TYPE=implement");
-        expect(cmd).toContain("LINEAR_ID=POR-233");
-        expect(cmd).toContain("GH_TOKEN=gh_xxx");
-    });
-
-    test("forwards DMN_STATUS_FILE and DMN_VERDICT_FILE env vars from config", () => {
-        const cmd = buildDockerRunArgs(baseImplementArgs);
-        expect(cmd).toContain("DMN_STATUS_FILE=.dmn-status.json");
-        expect(cmd).toContain("DMN_VERDICT_FILE=.dmn-review-verdict");
-    });
-
-    test("forwards DMN_DEV_SERVERS_JSON as serialized JSON", () => {
-        const devServers = [
-            { url: "http://localhost:5173/", startCmd: "bun run dev", port: 5173 },
-        ];
-        const cmd = buildDockerRunArgs({
-            ...baseImplementArgs,
-            devServers,
-        });
-        expect(cmd).toContain(`DMN_DEV_SERVERS_JSON=${JSON.stringify(devServers)}`);
-    });
-
-    test("publishes one port per devServer when taskType=implement (devServers wins over publishDevPort)", () => {
-        const cmd = buildDockerRunArgs({
-            ...baseImplementArgs,
-            publishDevPort: false,
-            devServers: [
-                { url: "http://localhost:5173/", startCmd: "bun run dev", port: 5173 },
-                { url: "http://localhost:3001/", startCmd: "bun run api", port: 3001 },
-            ],
-        });
-        const portFlagPositions: number[] = [];
-        for (let i = 0; i < cmd.length; i++) {
-            if (cmd[i] === "-p") portFlagPositions.push(i);
-        }
-        expect(portFlagPositions).toHaveLength(2);
-        expect(cmd[portFlagPositions[0] + 1]).toBe("5173:5173");
-        expect(cmd[portFlagPositions[1] + 1]).toBe("3001:3001");
-    });
-
-    test("derives port from devServer URL when port is omitted", () => {
-        const cmd = buildDockerRunArgs({
-            ...baseImplementArgs,
-            publishDevPort: false,
-            devServers: [
-                { url: "http://localhost:8080/", startCmd: "bun run dev" },
-            ],
-        });
-        expect(cmd).toContain("-p");
-        expect(cmd).toContain("8080:8080");
-    });
-
-    test("forwards CLAUDE_CODE_OAUTH_TOKEN when set", () => {
-        const cmd = buildDockerRunArgs({
-            ...baseImplementArgs,
-            claudeOauthToken: "sk-ant-oat-xxx",
-        });
-        expect(cmd).toContain("CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat-xxx");
-    });
-
-    test("forwards LINEAR_API_KEY when set", () => {
-        const cmd = buildDockerRunArgs({
-            ...baseImplementArgs,
-            linearApiKey: "lin_api_xxx",
-        });
-        expect(cmd).toContain("LINEAR_API_KEY=lin_api_xxx");
-    });
-
-    test("uses --rm and assigns container name", () => {
-        const cmd = buildDockerRunArgs(baseImplementArgs);
-        expect(cmd).toContain("--rm");
-        const nameIdx = cmd.indexOf("--name");
-        expect(nameIdx).toBeGreaterThanOrEqual(0);
-        expect(cmd[nameIdx + 1]).toBe("dmn-POR-233-implement");
-    });
-
-    test("image is the last positional arg", () => {
-        const cmd = buildDockerRunArgs(baseImplementArgs);
-        expect(cmd[cmd.length - 1]).toBe("dmn-runner");
-    });
-
-    test("starts with `docker run`", () => {
-        const cmd = buildDockerRunArgs(baseImplementArgs);
-        expect(cmd[0]).toBe("docker");
-        expect(cmd[1]).toBe("run");
-    });
-
-    test("throws when implement task is missing linearId", () => {
-        expect(() =>
-            buildDockerRunArgs({
-                ...baseImplementArgs,
-                linearId: undefined,
-            })
-        ).toThrow(/linearId is required/);
-    });
-});
-
-describe("buildDockerRunArgs — review task", () => {
-    const baseReviewArgs: DockerSpawnArgs = {
-        ...baseImplementArgs,
-        taskType: "review",
-        linearId: undefined,
-        prNumber: 42,
-        containerName: "dmn-POR-233-review",
-        publishDevPort: false,
-    };
-
-    test("sets PR_NUMBER and DMN_TASK_TYPE=review", () => {
-        const cmd = buildDockerRunArgs(baseReviewArgs);
-        expect(cmd).toContain("DMN_TASK_TYPE=review");
-        expect(cmd).toContain("PR_NUMBER=42");
-    });
-
-    test("does not set LINEAR_ID for review", () => {
-        const cmd = buildDockerRunArgs(baseReviewArgs);
-        expect(cmd.some((s) => s.startsWith("LINEAR_ID="))).toBe(false);
-    });
-
-    test("does not publish dev-server ports for review tasks even when devServers is non-empty", () => {
-        const cmd = buildDockerRunArgs({
-            ...baseReviewArgs,
-            devServers: [
-                { url: "http://localhost:5173/", startCmd: "bun run dev", port: 5173 },
-            ],
-        });
-        expect(cmd).not.toContain("-p");
-    });
-
-    test("throws when review task is missing prNumber", () => {
-        expect(() =>
-            buildDockerRunArgs({
-                ...baseReviewArgs,
-                prNumber: undefined,
-            })
-        ).toThrow(/prNumber is required/);
-    });
-});
 
 describe("buildGitWorktreeAddArgs", () => {
     test("composes `git worktree add .worktrees/<slug> -B <slug> origin/<phase>`", () => {
@@ -318,7 +157,9 @@ describe("addWorktree", () => {
 });
 
 describe("spawnContainer", () => {
-    test("forwards the assembled docker args + logFile to the runner", async () => {
+    test("delegates argv construction to the executor and forwards logFile to the runner", async () => {
+        const captured: { args?: ExecutorTaskArgs } = {};
+        const executor = mockExecutor(captured);
         let received: { cmd: string[]; logFile?: string } | null = null;
         const runner = async (
             cmd: string[],
@@ -328,13 +169,15 @@ describe("spawnContainer", () => {
             return { exitCode: 0 };
         };
         const result = await spawnContainer(
-            baseImplementArgs,
+            executor,
+            baseTaskArgs,
             { logFile: "/tmp/log" },
             { runner },
         );
         expect(result.exitCode).toBe(0);
+        expect(captured.args).toBe(baseTaskArgs);
         expect(received).not.toBeNull();
-        expect(received!.cmd[0]).toBe("docker");
+        expect(received!.cmd).toEqual(["docker", "run", "--rm", "mock-runner"]);
         expect(received!.logFile).toBe("/tmp/log");
     });
 });

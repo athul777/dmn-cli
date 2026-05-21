@@ -1,14 +1,17 @@
-# dmn-runner-base — universal Docker image that executes a single Linear task
-# autonomously. Project-specific runners (plexx-runner, mandala-runner, …) are
-# thin `FROM dmn-runner-base` layers that add only their own tooling.
+# dmn-runner-common — universal base image shared by every dmn executor
+# (claude-code today; codex/aider/antigravity/goose tomorrow). Bakes in:
 #
-# Layered for cache friendliness: OS packages → Node.js → bun → npm globals →
-# Playwright browsers → orchestrator scripts. Anything that changes per build
-# (the scripts) is in the last layer, so most rebuilds reuse cached layers.
+#   - Ubuntu 24.04
+#   - Node.js 22 + npm
+#   - gh CLI, git, jq, curl
+#   - bun (matches host package manager)
+#   - Playwright chromium + its OS deps (used by browser-verification)
+#   - the dmn-runner-common dispatcher.sh helper, sourced by per-executor
+#     entrypoints (defines write_status, start_dev_servers, traps)
 #
-# Auth: pass CLAUDE_CODE_OAUTH_TOKEN as an env var (generate once on the host
-# with `claude setup-token`). Mounted ~/.claude is supported as a fallback for
-# short interactions but cannot refresh OAuth tokens (read-only).
+# Per-executor base images (`dmn-runner-base-claude`, `…-codex`, …) layer
+# their CLI of choice on top of this. Project runners then `FROM` the
+# per-executor base and add only their own project-specific tooling.
 
 FROM ubuntu:24.04
 
@@ -18,7 +21,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     DISABLE_AUTOUPDATER=1
 
 # Base OS deps + Node.js 22 + gh CLI in a single layer.
-# `jq` is included so the entrypoint can parse DMN_DEV_SERVERS_JSON.
+# `jq` is included so the dispatcher can parse DMN_DEV_SERVERS_JSON.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
         curl \
@@ -42,19 +45,19 @@ ENV BUN_INSTALL=/home/dmn/.bun
 ENV PATH="${BUN_INSTALL}/bin:${PATH}"
 RUN curl -fsSL https://bun.sh/install | bash
 
-# Claude Code + Playwright MCP server (pre-cached so npx is offline-fast).
-RUN npm install -g @anthropic-ai/claude-code @playwright/mcp
-
-# Playwright browser + its OS deps.
-RUN apt-get update \
+# Playwright MCP server + browser + its OS deps. Pre-cached so the
+# in-container `npx @playwright/mcp` is offline-fast on cold starts.
+RUN npm install -g @playwright/mcp \
+    && apt-get update \
     && npx --yes playwright install --with-deps chromium \
     && rm -rf /var/lib/apt/lists/*
 
-# Orchestrator scripts and container-scope MCP config (last layer — most volatile).
-COPY entrypoint.sh /usr/local/bin/entrypoint.sh
+# Shared dispatcher script + dev-server wait helper. Per-executor
+# entrypoints source dispatcher.sh to get write_status, start_dev_servers,
+# trap setup, and the implement/review dispatch case.
+COPY lib/dispatcher.sh /usr/local/lib/dmn/dispatcher.sh
 COPY wait-for-dev.sh /usr/local/bin/wait-for-dev.sh
-COPY mcp-config.json /etc/dmn-runner/mcp-config.json
-RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/wait-for-dev.sh
+RUN chmod +x /usr/local/bin/wait-for-dev.sh /usr/local/lib/dmn/dispatcher.sh
 
 RUN userdel -r ubuntu 2>/dev/null || true \
     && useradd -m -u 1000 -s /bin/bash dmn \
@@ -63,7 +66,4 @@ USER dmn
 
 WORKDIR /workspace
 
-# Default command runs the task-type dispatcher. The orchestrator spawns
-# containers with this default; ad-hoc invocations override CMD —
-# e.g., `docker run ... dmn-runner-base claude -p '/help'`.
-CMD ["/usr/local/bin/entrypoint.sh"]
+# No default CMD — per-executor base images set their own entrypoint.

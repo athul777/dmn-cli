@@ -138,6 +138,39 @@ describe("loadConfig", () => {
             /template must be 'render' or 'opt-out'/,
         );
     });
+
+    test("accepts an explicit claude-code executor block", async () => {
+        await writeConfigFile(
+            VALID_LITERAL_CONFIG.replace(
+                `template: "render",`,
+                `template: "render",\n    executor: { type: "claude-code", model: "claude-opus-4-7", effort: "max" },`,
+            ),
+        );
+        const cfg = await loadConfig(tempDir);
+        expect(cfg.executor).toEqual({
+            type: "claude-code",
+            model: "claude-opus-4-7",
+            effort: "max",
+        });
+    });
+
+    test("leaves executor undefined when the field is omitted (default applied by factory)", async () => {
+        await writeConfigFile(VALID_LITERAL_CONFIG);
+        const cfg = await loadConfig(tempDir);
+        expect(cfg.executor).toBeUndefined();
+    });
+
+    test("throws when executor.type is unknown", async () => {
+        await writeConfigFile(
+            VALID_LITERAL_CONFIG.replace(
+                `template: "render",`,
+                `template: "render",\n    executor: { type: "imaginary" },`,
+            ),
+        );
+        await expect(loadConfig(tempDir)).rejects.toThrow(
+            /executor\.type must be 'claude-code'/,
+        );
+    });
 });
 
 describe("getConfig", () => {

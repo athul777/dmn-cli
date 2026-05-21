@@ -6,8 +6,9 @@ title + the trigger that promotes it from backlog to active.
 - **Migrate Mandala to dmn** — deferred indefinitely; cut over when Mandala
   has bandwidth and there is a concrete reason to retire the legacy
   `mandala-orch/` package.
-- **Publish `dmn-runner-base` to a registry** — promote when a second host
-  needs to run dmn without rebuilding the 2.4 GB base image locally.
+- **Publish `dmn-runner-common` and `dmn-runner-base-claude` to a registry**
+  — promote when a second host needs to run dmn without rebuilding the
+  ~2 GB common base + executor layers locally.
 - **Author a `post-session` slash-command template** — render when a consumer
   project asks for end-of-session reporting (Mandala once asked; Plexx does
   not need it at MVP).
