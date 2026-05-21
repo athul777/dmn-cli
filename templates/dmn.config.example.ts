@@ -89,6 +89,17 @@ const config: DmnConfig = {
     // claude CLI defaults. Add `imageName` only when you need to point
     // at a custom-built variant of `dmn-runner-base-claude`.
     // executor: { type: "claude-code", model: "claude-opus-4-7", effort: "max" },
+
+    // Optional tracker selection. When unset, defaults to
+    // `{ type: "linear" }`, matching the historical behavior. Switch to
+    // `{ type: "local" }` to use the file-backed local tracker (good for
+    // greenfield projects that don't have a Linear workspace yet).
+    //
+    // `statusMap` overrides the canonical → tracker-native status names.
+    // The canonical states are: queued | in_progress | in_review | done
+    // | needs_human | canceled. Defaults match Linear's stock workflow
+    // ("Queued", "In Progress", "In Review", "Done", ...).
+    // tracker: { type: "linear" },
 };
 
 export default config;
