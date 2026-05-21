@@ -61,6 +61,7 @@ import {
     parseSkillFile,
 } from "./skills/parser.ts";
 import type { Skill } from "./skills/types.ts";
+import { serveStdio } from "./mcp/server.ts";
 
 function inPhaseRunLabel(): string {
     return `${getConfig().labelPrefix}/in-phase-run`;
@@ -94,6 +95,7 @@ Usage:
   dmn skill list
   dmn skill show <name>
   dmn skill validate <path>
+  dmn mcp serve
   dmn status
   dmn halt
   dmn kill <task-id>
@@ -1904,6 +1906,40 @@ async function skillCmd(argv: Argv): Promise<number> {
     return 1;
 }
 
+/**
+ * `dmn mcp serve` — run a stdio MCP server that exposes the configured
+ * tracker's read/write surface as MCP tools and resources. Designed so
+ * any MCP-capable agent (Claude Code, Codex, Antigravity, Cursor,
+ * Continue, Goose) can drive dmn over the protocol instead of shelling
+ * out to the CLI. The server is a thin shim on top of `loadTracker()`:
+ * the same code paths work against both the Linear and local backends.
+ */
+async function mcpCmd(argv: Argv): Promise<number> {
+    const sub = argv.positional[0];
+    if (sub !== "serve") {
+        console.error("error: mcp requires a subcommand");
+        console.error("usage: dmn mcp serve");
+        return 1;
+    }
+    let tracker: TrackerProvider;
+    try {
+        tracker = loadTracker(getConfig(), { apiKey: resolveLinearToken() });
+    } catch (e) {
+        console.error(`error: ${(e as Error).message}`);
+        return 1;
+    }
+    try {
+        await serveStdio(tracker);
+    } catch (e) {
+        console.error(`error: mcp server failed: ${(e as Error).message}`);
+        return 1;
+    }
+    // serveStdio resolves after the initialize handshake but stdin keeps
+    // the process alive until the client closes the transport; the CLI
+    // exits when the event loop drains naturally.
+    return 0;
+}
+
 const subcommands = {
     "init": init,
     "run-phase": runPhase,
@@ -1912,6 +1948,7 @@ const subcommands = {
     "validate-phase-plan": validatePhasePlanCmd,
     "workflow": workflowCmd,
     "skill": skillCmd,
+    "mcp": mcpCmd,
     "status": status,
     "halt": halt,
     "kill": killTask,

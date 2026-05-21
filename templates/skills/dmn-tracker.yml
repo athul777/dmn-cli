@@ -1,25 +1,28 @@
-# dmn's own MCP server — exposes the local tracker (POR-211) so the
-# agent can read and write issue records when the project uses
-# `tracker: { type: "local" }` instead of Linear. The server itself is
-# implemented in a later issue; this record exists today so workflows
-# can declare the dependency now and have it light up automatically once
-# the implementation lands.
+# dmn's own MCP server — exposes the configured TrackerProvider so an
+# agent running inside a dmn runner container can read and modify issues
+# over the protocol instead of shelling out to the CLI. Implemented in
+# POR-211 and shipped as the `dmn mcp serve` subcommand.
 #
-# The placeholder `command:` runs the as-yet-unpublished
-# `@labyrinthlabs/dmn-tracker-mcp` package via `bunx`. Until that
-# package ships, attaching this skill will cause the MCP handshake to
-# fail — keep the attachment behind a workflow that the local tracker
-# project will adopt only once the server is on npm.
+# Mirrors the Linear MCP server's tool shape so a project that swaps
+# `tracker: { type: "linear" }` for `tracker: { type: "local" }` keeps the
+# same in-container ergonomics; the difference is which backend the calls
+# delegate to under the hood.
+#
+# The skill assumes the `dmn` binary is on $PATH inside the container.
+# When the tracker is Linear, LINEAR_API_TOKEN must be forwarded by the
+# spawner (the same key the orchestrator already passes for the
+# linear-server skill). For the local tracker, no token is required.
 
 name: dmn-tracker
 description: |
-  dmn's own MCP server exposing the local tracker (POR-211). Mirrors the
-  read/write surface of the Linear MCP server (get issue, update status,
-  post comment) for projects that don't use Linear. Forward-declared;
-  the server implementation lands in a follow-up issue.
+    dmn's own MCP server exposing the configured TrackerProvider (Linear,
+    local, …). Mirrors the read/write surface of the Linear MCP server
+    (get issue, list issues, transition status, post comment, manage
+    blockers) so agents can drive dmn from inside a runner container.
 type: mcp
 env_required: []
 config:
-    command: bunx
+    command: dmn
     args:
-        - "@labyrinthlabs/dmn-tracker-mcp"
+        - mcp
+        - serve
