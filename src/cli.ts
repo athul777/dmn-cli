@@ -62,6 +62,8 @@ import {
 } from "./skills/parser.ts";
 import type { Skill } from "./skills/types.ts";
 import { serveStdio } from "./mcp/server.ts";
+import { FsRunStore, defaultMcpRunsRoot } from "./mcp/run-store.ts";
+import { createProductionWorkflowRunner } from "./mcp/runner.ts";
 
 function inPhaseRunLabel(): string {
     return `${getConfig().labelPrefix}/in-phase-run`;
@@ -1928,8 +1930,18 @@ async function mcpCmd(argv: Argv): Promise<number> {
         console.error(`error: ${(e as Error).message}`);
         return 1;
     }
+    const repoRoot = process.cwd();
+    const vcs = createVcsProvider(getConfig().vcs ?? { type: "github" }, {
+        cwd: repoRoot,
+    });
+    const orchestration = {
+        store: new FsRunStore(defaultMcpRunsRoot()),
+        vcs,
+        runWorkflow: createProductionWorkflowRunner({ repoRoot }),
+        defaultWorkflow: DEFAULT_WORKFLOW_NAME,
+    };
     try {
-        await serveStdio(tracker);
+        await serveStdio(tracker, { orchestration });
     } catch (e) {
         console.error(`error: mcp server failed: ${(e as Error).message}`);
         return 1;
