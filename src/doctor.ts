@@ -46,11 +46,11 @@ export type DoctorDeps = {
 
 const CHECK_NAMES_AFTER_CONFIG = [
     "runnerImage built",
-    "executor base image built",
+    "base image built",
     "state directory writable",
     "Linear token resolves and team key is real",
     "GH token resolves",
-    "CLAUDE_CODE_OAUTH_TOKEN is set",
+    "CLAUDE_CODE_OAUTH_TOKEN",
 ] as const;
 
 /**
@@ -92,14 +92,14 @@ export async function runChecks(deps: DoctorDeps): Promise<DoctorCheck[]> {
     if (dockerResult.error !== undefined) {
         const msg = `cannot list docker images: ${dockerResult.error}`;
         checks.push({
-            name: `runnerImage '${runnerImage}' built`,
+            name: "runnerImage built",
             status: "fail",
-            message: msg,
+            message: `'${runnerImage}': ${msg}`,
         });
         checks.push({
-            name: `base image '${baseImage}' built`,
+            name: "base image built",
             status: "fail",
-            message: msg,
+            message: `'${baseImage}': ${msg}`,
         });
     } else {
         const images = new Set(dockerResult.images);
@@ -170,15 +170,15 @@ function imagePresenceCheck(
 ): DoctorCheck {
     return images.has(name)
         ? {
-            name: `${label} '${name}' built`,
+            name: `${label} built`,
             status: "pass",
-            message: "found in `docker images`",
+            message: `'${name}' found in \`docker images\``,
         }
         : {
-            name: `${label} '${name}' built`,
+            name: `${label} built`,
             status: "fail",
             message:
-                `not found in \`docker images\` — build it before running dmn`,
+                `'${name}' not found in \`docker images\` — build it before running dmn`,
         };
 }
 

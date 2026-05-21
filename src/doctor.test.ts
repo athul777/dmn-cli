@@ -86,8 +86,9 @@ describe("runChecks", () => {
             }),
         });
         const checks = await runChecks(deps);
-        const runnerCheck = byName(checks, "runnerImage 'demo-runner'");
+        const runnerCheck = byName(checks, "runnerImage built");
         expect(runnerCheck.status).toBe("fail");
+        expect(runnerCheck.message).toContain("demo-runner");
         expect(runnerCheck.message).toContain("not found");
         expect(byName(checks, "base image").status).toBe("pass");
         expect(exitCode(checks)).toBe(1);
@@ -114,12 +115,13 @@ describe("runChecks", () => {
         });
         const checks = await runChecks(deps);
         expect(byName(checks, "runnerImage").status).toBe("pass");
-        const base = byName(checks, "base image 'dmn-runner-base-claude'");
+        const base = byName(checks, "base image built");
         expect(base.status).toBe("fail");
+        expect(base.message).toContain("dmn-runner-base-claude");
     });
 
     test("state directory path under home/.dmn/<projectName>", async () => {
-        let probed: string | null = null;
+        let probed = null as string | null;
         const deps = makeDeps({
             ensureWritable: async (p) => {
                 probed = p;
@@ -157,7 +159,7 @@ describe("runChecks", () => {
     });
 
     test("LINEAR_API_KEY falls back when LINEAR_API_TOKEN is unset", async () => {
-        let receivedToken: string | null = null;
+        let receivedToken = null as string | null;
         const deps = makeDeps({
             env: {
                 LINEAR_API_KEY: "fallback_key",
