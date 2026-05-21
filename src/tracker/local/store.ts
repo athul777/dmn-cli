@@ -335,6 +335,20 @@ export class LocalStore {
         return next;
     }
 
+    /** Stamp the project's `archived_at` with the current time. Idempotent
+     *  — re-archiving an already-archived project is a no-op that returns
+     *  the existing record unchanged. */
+    async archiveProject(id: string): Promise<Project> {
+        const existing = await this.getProject(id);
+        if (existing.archived_at !== undefined) return existing;
+        const next: Project = {
+            ...existing,
+            archived_at: formatTimestamp(this.nowFn()),
+        };
+        await atomicWrite(this.projectPath(id), serializeProjectYaml(next));
+        return next;
+    }
+
     // --- milestones ---
 
     async listMilestones(): Promise<Milestone[]> {
@@ -404,6 +418,20 @@ export class LocalStore {
             if (patch.description === null) delete next.description;
             else next.description = patch.description;
         }
+        await atomicWrite(this.milestonePath(id), serializeMilestoneYaml(next));
+        return next;
+    }
+
+    /** Stamp the milestone's `completed_at` with the current time.
+     *  Idempotent — re-completing an already-completed milestone is a
+     *  no-op that returns the existing record unchanged. */
+    async completeMilestone(id: string): Promise<Milestone> {
+        const existing = await this.getMilestone(id);
+        if (existing.completed_at !== undefined) return existing;
+        const next: Milestone = {
+            ...existing,
+            completed_at: formatTimestamp(this.nowFn()),
+        };
         await atomicWrite(this.milestonePath(id), serializeMilestoneYaml(next));
         return next;
     }

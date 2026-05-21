@@ -45,13 +45,20 @@ const ISSUE_FRONTMATTER_KEYS = new Set([
     "canceled_at",
 ]);
 
-const PROJECT_KEYS = new Set(["id", "name", "description", "created_at"]);
+const PROJECT_KEYS = new Set([
+    "id",
+    "name",
+    "description",
+    "created_at",
+    "archived_at",
+]);
 const MILESTONE_KEYS = new Set([
     "id",
     "name",
     "project",
     "target_date",
     "description",
+    "completed_at",
 ]);
 
 const STATUS_SET = new Set<string>(CANONICAL_STATUSES);
@@ -256,6 +263,9 @@ export function parseProjectYaml(text: string): Project {
     if (p.description !== undefined) {
         out.description = asString(p.description, "description");
     }
+    if (p.archived_at !== undefined) {
+        out.archived_at = asIsoTimestamp(p.archived_at, "archived_at");
+    }
     return out;
 }
 
@@ -288,6 +298,9 @@ export function parseMilestoneYaml(text: string): Milestone {
     }
     if (m.description !== undefined) {
         out.description = asString(m.description, "description");
+    }
+    if (m.completed_at !== undefined) {
+        out.completed_at = asIsoTimestamp(m.completed_at, "completed_at");
     }
     return out;
 }

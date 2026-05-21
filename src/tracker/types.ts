@@ -91,6 +91,59 @@ export type UpdateIssuePatch = {
     milestone?: string | null;
 };
 
+/** Provider-agnostic project shape. Mirrors the on-disk local project plus
+ *  an `archived_at` marker. Linear-backed providers map their own
+ *  archive/state semantics into this. */
+export type Project = {
+    id: string;
+    name: string;
+    description?: string;
+    createdAt: string;
+    /** ISO-8601 timestamp when the project was archived; `null` while
+     *  active. Linear-side semantics: populated when Linear's `archivedAt`
+     *  is set. */
+    archivedAt: string | null;
+};
+
+export type CreateProjectInput = {
+    id: string;
+    name: string;
+    description?: string;
+};
+
+export type UpdateProjectPatch = {
+    name?: string;
+    description?: string | null;
+};
+
+/** Provider-agnostic milestone shape. */
+export type Milestone = {
+    id: string;
+    name: string;
+    project: string;
+    /** YYYY-MM-DD, optional. */
+    targetDate: string | null;
+    description?: string;
+    /** ISO-8601 timestamp when the milestone was marked complete; `null`
+     *  while open. */
+    completedAt: string | null;
+};
+
+export type CreateMilestoneInput = {
+    id: string;
+    name: string;
+    project: string;
+    target_date?: string;
+    description?: string;
+};
+
+export type UpdateMilestonePatch = {
+    name?: string;
+    project?: string;
+    target_date?: string | null;
+    description?: string | null;
+};
+
 /**
  * The dependency-inversion boundary itself. Every method is async because
  * the local provider will round-trip to disk and remote providers to a
@@ -143,6 +196,29 @@ export interface TrackerProvider {
      *  against a provider that omits this method, rather than silently
      *  scribbling the new list into the issue description. */
     setBlockers?(id: string, blockers: string[]): Promise<Issue>;
+
+    // ─── Projects ─────────────────────────────────────────────────────
+    // Project/milestone management is optional on the interface because
+    // the orchestrator runtime only needs status flips and labels; the
+    // `dmn project` / `dmn milestone` CLI subcommands (POR-204) feature-
+    // detect these and exit with a clear error against providers that
+    // do not implement them. The local file-backed tracker implements
+    // them fully; Linear implements reads via GraphQL and rejects writes
+    // (Linear projects/milestones are managed in the Linear UI).
+
+    listProjects?(): Promise<Project[]>;
+    getProject?(id: string): Promise<Project>;
+    createProject?(input: CreateProjectInput): Promise<Project>;
+    updateProject?(id: string, patch: UpdateProjectPatch): Promise<Project>;
+    archiveProject?(id: string): Promise<Project>;
+
+    // ─── Milestones ───────────────────────────────────────────────────
+
+    listMilestones?(): Promise<Milestone[]>;
+    getMilestone?(id: string): Promise<Milestone>;
+    createMilestone?(input: CreateMilestoneInput): Promise<Milestone>;
+    updateMilestone?(id: string, patch: UpdateMilestonePatch): Promise<Milestone>;
+    completeMilestone?(id: string): Promise<Milestone>;
 }
 
 /**

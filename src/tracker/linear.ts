@@ -15,10 +15,16 @@ import {
     DEFAULT_LINEAR_STATUS_MAP,
     type CanonicalStatus,
     type CreateIssueInput,
+    type CreateMilestoneInput,
+    type CreateProjectInput,
     type Issue,
+    type Milestone,
+    type Project,
     type StatusMap,
     type TrackerProvider,
     type UpdateIssuePatch,
+    type UpdateMilestonePatch,
+    type UpdateProjectPatch,
 } from "./types.ts";
 
 const LINEAR_GRAPHQL_URL = "https://api.linear.app/graphql";
@@ -390,6 +396,168 @@ export class LinearTrackerProvider implements TrackerProvider {
         );
     }
 
+    // ─── projects ──────────────────────────────────────────────────────
+    // Reads are implemented via GraphQL. Writes throw — Linear projects
+    // and milestones are managed in the Linear UI; dmn does not
+    // programmatically create or modify them. Same pattern as
+    // createIssue / updateIssue above.
+
+    async listProjects(): Promise<Project[]> {
+        const query = `
+            query Projects {
+                projects(first: 250) {
+                    nodes {
+                        id
+                        name
+                        description
+                        createdAt
+                        archivedAt
+                    }
+                }
+            }
+        `;
+        type Response = {
+            projects: {
+                nodes: Array<{
+                    id: string;
+                    name: string;
+                    description: string | null;
+                    createdAt: string;
+                    archivedAt: string | null;
+                }>;
+            };
+        };
+        const data = await gql<Response>(this.client, query, {});
+        return data.projects.nodes.map(toCanonicalProject);
+    }
+
+    async getProject(id: string): Promise<Project> {
+        const query = `
+            query Project($id: String!) {
+                project(id: $id) {
+                    id
+                    name
+                    description
+                    createdAt
+                    archivedAt
+                }
+            }
+        `;
+        type Response = {
+            project: {
+                id: string;
+                name: string;
+                description: string | null;
+                createdAt: string;
+                archivedAt: string | null;
+            } | null;
+        };
+        const data = await gql<Response>(this.client, query, { id });
+        if (!data.project) {
+            throw new Error(`Linear project not found: ${id}`);
+        }
+        return toCanonicalProject(data.project);
+    }
+
+    async createProject(_input: CreateProjectInput): Promise<Project> {
+        throw new Error(
+            "LinearTrackerProvider.createProject is not implemented; create projects in the Linear UI.",
+        );
+    }
+
+    async updateProject(_id: string, _patch: UpdateProjectPatch): Promise<Project> {
+        throw new Error(
+            "LinearTrackerProvider.updateProject is not implemented; edit projects in the Linear UI.",
+        );
+    }
+
+    async archiveProject(_id: string): Promise<Project> {
+        throw new Error(
+            "LinearTrackerProvider.archiveProject is not implemented; archive projects in the Linear UI.",
+        );
+    }
+
+    // ─── milestones ────────────────────────────────────────────────────
+
+    async listMilestones(): Promise<Milestone[]> {
+        const query = `
+            query Milestones {
+                projectMilestones(first: 250) {
+                    nodes {
+                        id
+                        name
+                        description
+                        targetDate
+                        completedAt
+                        project { id }
+                    }
+                }
+            }
+        `;
+        type Response = {
+            projectMilestones: {
+                nodes: Array<{
+                    id: string;
+                    name: string;
+                    description: string | null;
+                    targetDate: string | null;
+                    completedAt: string | null;
+                    project: { id: string };
+                }>;
+            };
+        };
+        const data = await gql<Response>(this.client, query, {});
+        return data.projectMilestones.nodes.map(toCanonicalMilestone);
+    }
+
+    async getMilestone(id: string): Promise<Milestone> {
+        const query = `
+            query Milestone($id: String!) {
+                projectMilestone(id: $id) {
+                    id
+                    name
+                    description
+                    targetDate
+                    completedAt
+                    project { id }
+                }
+            }
+        `;
+        type Response = {
+            projectMilestone: {
+                id: string;
+                name: string;
+                description: string | null;
+                targetDate: string | null;
+                completedAt: string | null;
+                project: { id: string };
+            } | null;
+        };
+        const data = await gql<Response>(this.client, query, { id });
+        if (!data.projectMilestone) {
+            throw new Error(`Linear milestone not found: ${id}`);
+        }
+        return toCanonicalMilestone(data.projectMilestone);
+    }
+
+    async createMilestone(_input: CreateMilestoneInput): Promise<Milestone> {
+        throw new Error(
+            "LinearTrackerProvider.createMilestone is not implemented; create milestones in the Linear UI.",
+        );
+    }
+
+    async updateMilestone(_id: string, _patch: UpdateMilestonePatch): Promise<Milestone> {
+        throw new Error(
+            "LinearTrackerProvider.updateMilestone is not implemented; edit milestones in the Linear UI.",
+        );
+    }
+
+    async completeMilestone(_id: string): Promise<Milestone> {
+        throw new Error(
+            "LinearTrackerProvider.completeMilestone is not implemented; complete milestones in the Linear UI.",
+        );
+    }
+
     /** Post a Linear project update. Not part of the TrackerProvider
      *  interface — Linear-specific entrypoint that the run-phase finalizer
      *  calls to surface "phase complete, here are the stats" in the project
@@ -519,4 +687,40 @@ export class LinearTrackerProvider implements TrackerProvider {
         });
         return created.issueLabelCreate.issueLabel.id;
     }
+}
+
+function toCanonicalProject(p: {
+    id: string;
+    name: string;
+    description: string | null;
+    createdAt: string;
+    archivedAt: string | null;
+}): Project {
+    const out: Project = {
+        id: p.id,
+        name: p.name,
+        createdAt: p.createdAt,
+        archivedAt: p.archivedAt,
+    };
+    if (p.description) out.description = p.description;
+    return out;
+}
+
+function toCanonicalMilestone(m: {
+    id: string;
+    name: string;
+    description: string | null;
+    targetDate: string | null;
+    completedAt: string | null;
+    project: { id: string };
+}): Milestone {
+    const out: Milestone = {
+        id: m.id,
+        name: m.name,
+        project: m.project.id,
+        targetDate: m.targetDate,
+        completedAt: m.completedAt,
+    };
+    if (m.description) out.description = m.description;
+    return out;
 }

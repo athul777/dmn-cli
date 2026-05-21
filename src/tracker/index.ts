@@ -77,10 +77,16 @@ export function loadTracker(
 export type {
     CanonicalStatus,
     CreateIssueInput,
+    CreateMilestoneInput,
+    CreateProjectInput,
     Issue,
+    Milestone,
+    Project,
     StatusMap,
     TrackerProvider,
     UpdateIssuePatch,
+    UpdateMilestonePatch,
+    UpdateProjectPatch,
 } from "./types.ts";
 export {
     DEFAULT_LINEAR_STATUS_MAP,
