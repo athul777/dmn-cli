@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
-import { getConfig, loadConfig } from "./config.ts";
+import { type DmnConfig, getConfig, loadConfig } from "./config.ts";
 import { init } from "./init.ts";
 import { extractFilesToModify, formatLintReport, lintIssue, type LintReport } from "./lint.ts";
 import { getDefaultLogsRoot, logPath, notify } from "./notifier.ts";
@@ -167,6 +167,48 @@ function logIntendedActions(steps: string[]): void {
     for (let i = 0; i < steps.length; i++) {
         console.log(`  ${i + 1}. ${steps[i]}`);
     }
+}
+
+/**
+ * Build a representative `docker run …` argv for the given task id using the
+ * configured executor. Used by `dmn run --dry-run` so an operator can verify
+ * the spawn shape (runner image, mounts, port mappings, env vars) without
+ * spawning a real container. Values only known at live-run time (worktree
+ * slug, gh token, claude oauth token) become `<placeholder>` strings so the
+ * output is stable and obviously not a live invocation.
+ */
+export function buildDryRunDockerArgs(
+    config: DmnConfig,
+    taskId: string,
+    opts: { repoRoot: string },
+): string[] {
+    const executor = createExecutor(config, {
+        claudeOauthToken: "<claude-code-oauth-token>",
+        claudeConfigFile: DEFAULT_CLAUDE_CONFIG_FILE,
+        openaiApiKey: "<openai-api-key>",
+    });
+    const slug = `${taskId.toLowerCase()}-<slug>`;
+    return executor.buildRunArgs({
+        image: config.runnerImage,
+        taskType: "implement",
+        linearId: taskId,
+        ghToken: "<gh-token>",
+        linearApiKey: "<linear-api-key>",
+        bunCacheDir: DEFAULT_BUN_CACHE_DIR,
+        worktreeDir: join(opts.repoRoot, ".worktrees", slug),
+        repoRoot: opts.repoRoot,
+        containerName: `dmn-${taskId}-implement-<ts>`,
+        devServers: config.devServers,
+        publishDevPort: config.devServers.length === 0,
+        statusFile: statusFilename(),
+        verdictFile: verdictFilename(),
+        skills: [],
+    });
+}
+
+function logDockerSpawn(taskId: string, argv: string[]): void {
+    console.log(`[dry-run] ${taskId} spawn:`);
+    console.log(`  $ ${argv.join(" ")}`);
 }
 
 function isIssueId(s: string): boolean {
@@ -349,6 +391,11 @@ async function runTasks(argv: Argv): Promise<number> {
             `Loop: pickNext → spawn implement container → watch → spawn review container → mark Done or Todo.`,
             `On queue empty: archive active-run.json → runs/<run-id>.json; macOS notification.`,
         ]);
+        const config = getConfig();
+        const repoRoot = process.cwd();
+        for (const id of taskIds) {
+            logDockerSpawn(id, buildDryRunDockerArgs(config, id, { repoRoot }));
+        }
         return 0;
     }
     return await executeRunLive(taskIds);
@@ -2232,5 +2279,10 @@ async function main(): Promise<number> {
     return subcommands[argv.subcommand](argv);
 }
 
-const exitCode = await main();
-process.exit(exitCode);
+// Only execute as a script when run directly (`bun run src/cli.ts` or the
+// installed `dmn` binary). Test files importing this module for its exports
+// (e.g., buildDryRunDockerArgs) should NOT trigger the CLI entry point.
+if (import.meta.main) {
+    const exitCode = await main();
+    process.exit(exitCode);
+}
