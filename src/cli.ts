@@ -17,6 +17,7 @@ import { createExecutor } from "./executor/index.ts";
 import type { AgentExecutor } from "./executor/types.ts";
 import { issueCmd as runIssueCmd } from "./issue.ts";
 import { milestoneCmd as runMilestoneCmd } from "./milestone.ts";
+import { runBoard } from "./board/index.ts";
 import {
     branchCmd as runBranchCmd,
     diffCmd as runDiffCmd,
@@ -110,6 +111,7 @@ Usage:
   dmn issue <new|list|show|edit|update|transition|comment> ...
   dmn project <new|list|show|edit|archive> ...
   dmn milestone <new|list|show|edit|complete> ...
+  dmn board [--project <id>] [--interval <ms>]
   dmn pr <show|open|review|comment|merge> ...
   dmn diff <issueId> [--json]
   dmn branch <issueId> [--json]
@@ -2110,6 +2112,30 @@ async function prCmd(_argv: Argv): Promise<number> {
     return runPrCmd(process.argv.slice(3), deps);
 }
 
+/**
+ * `dmn board` — launch the kanban TUI. Builds tracker/vcs from the
+ * loaded config and hands the rest off to `src/board/index.ts`. The
+ * board owns its own arg parsing because most flags here (`--project`,
+ * `--interval`) only make sense for that subcommand.
+ */
+async function boardCmd(_argv: Argv): Promise<number> {
+    const config = getConfig();
+    const args = process.argv.slice(3);
+    return runBoard(
+        args,
+        config,
+        {
+            apiKey: resolveLinearToken(),
+            repoRoot: process.cwd(),
+        },
+        {
+            out: (s) => console.log(s),
+            err: (s) => console.error(s),
+        },
+        process.cwd(),
+    );
+}
+
 /** `dmn diff <id>` — show the diff between base branch and issue branch. */
 async function diffCmd(_argv: Argv): Promise<number> {
     let deps;
@@ -2146,6 +2172,7 @@ const subcommands = {
     "issue": issueCmd,
     "project": projectCmd,
     "milestone": milestoneCmd,
+    "board": boardCmd,
     "pr": prCmd,
     "diff": diffCmd,
     "branch": branchCmd,
