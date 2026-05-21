@@ -31,7 +31,6 @@ export type ClaudeCodeExecutorOptions = {
     model?: string;
 };
 
-export const DEFAULT_CLAUDE_DIR = join(homedir(), ".claude");
 export const DEFAULT_CLAUDE_CONFIG_FILE = join(homedir(), ".claude.json");
 
 export function createClaudeCodeExecutor(

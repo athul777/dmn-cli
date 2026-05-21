@@ -439,11 +439,9 @@ async function executeRunLive(taskIds: string[]): Promise<number> {
         preSatisfied: new Set(),
         repoRoot: ctx.repoRoot,
         ghToken: ctx.ghToken,
-        claudeOauthToken: ctx.claudeOauthToken,
         linearApiKey: ctx.linearApiKey,
         linear: ctx.linear,
         executor: ctx.executor,
-        effort: process.env.CLAUDE_EFFORT,
     });
 
     return await finalizeRun({ run, result, projectId: null, linear: ctx.linear, issueRefs });
@@ -589,12 +587,10 @@ async function executePhaseRunLive(projectId: string): Promise<number> {
         preSatisfied: new Set(preSatisfiedArr),
         repoRoot: ctx.repoRoot,
         ghToken: ctx.ghToken,
-        claudeOauthToken: ctx.claudeOauthToken,
         linearApiKey: ctx.linearApiKey,
         linear: ctx.linear,
         executor: ctx.executor,
         projectId,
-        effort: process.env.CLAUDE_EFFORT,
     });
 
     return await finalizeRun({
@@ -613,7 +609,6 @@ type RunContext = {
     repoRoot: string;
     phaseBranch: string;
     ghToken: string;
-    claudeOauthToken: string | undefined;
     linearApiKey: string | undefined;
     linear: LinearClient;
     /** Agent CLI executor built from DmnConfig.executor + process env. */
@@ -646,7 +641,7 @@ async function prepareRunContext(): Promise<RunContext | RunContextErr> {
     const claudeOauthToken = process.env.CLAUDE_CODE_OAUTH_TOKEN;
     if (!claudeOauthToken) {
         console.error(
-            "warning: CLAUDE_CODE_OAUTH_TOKEN not set; falling back to mounted ~/.claude (read-only). Long runs may fail on token refresh.",
+            "warning: CLAUDE_CODE_OAUTH_TOKEN not set; falling back to the host's ~/.claude.json (mounted read-only and copied into place by the runner entrypoint). Long runs may fail on token refresh.",
         );
     }
     const linearApiKey = process.env.LINEAR_API_KEY ?? process.env.LINEAR_API_TOKEN;
@@ -678,7 +673,6 @@ async function prepareRunContext(): Promise<RunContext | RunContextErr> {
         repoRoot,
         phaseBranch,
         ghToken,
-        claudeOauthToken,
         linearApiKey,
         linear: { token: linearToken },
         executor,
@@ -691,7 +685,6 @@ type RunLoopArgs = {
     preSatisfied: Set<string>;
     repoRoot: string;
     ghToken: string;
-    claudeOauthToken: string | undefined;
     linearApiKey: string | undefined;
     linear: LinearClient;
     /** Agent CLI executor built once per run from the resolved DmnConfig + env. */
@@ -699,8 +692,6 @@ type RunLoopArgs = {
     /** When set, the run loop re-checks the Linear project after each done task
      *  and adds any newly Queued issues (dynamically spawned by agents). */
     projectId?: string;
-    /** Effort level forwarded to every container spawned in this run. */
-    effort?: string;
 };
 
 type RunLoopResult = {
@@ -744,11 +735,9 @@ async function runLoop(args: RunLoopArgs): Promise<RunLoopResult> {
             run,
             repoRoot: args.repoRoot,
             ghToken: args.ghToken,
-            claudeOauthToken: args.claudeOauthToken,
             linearApiKey: args.linearApiKey,
             linear,
             executor: args.executor,
-            effort: args.effort,
         });
         if (result.result === "done") {
             next.status = "done";
@@ -1015,7 +1004,6 @@ type ExecuteTaskArgs = {
     run: ActiveRun;
     repoRoot: string;
     ghToken: string;
-    claudeOauthToken: string | undefined;
     linearApiKey: string | undefined;
     linear: LinearClient;
     /** Agent CLI executor (claude-code today; codex/aider/… tomorrow).
@@ -1023,11 +1011,6 @@ type ExecuteTaskArgs = {
      *  the spawn call so a single config decides the executor for every
      *  container spawned in this run. */
     executor: AgentExecutor;
-    /** Effort level forwarded to the container (e.g. "low", "medium", "max").
-     *  Captured on the executor at construction time — this field is the
-     *  raw value pulled from CLAUDE_EFFORT env var, retained for
-     *  diagnostic logging only. */
-    effort?: string;
 };
 
 type TaskFailure =

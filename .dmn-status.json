@@ -1,0 +1,8 @@
+{
+  "task_type": "review",
+  "linear_id": "",
+  "pr_number": "6",
+  "result": "failed",
+  "error": "claude exited with code 1",
+  "ended_at": "2026-05-21T02:55:18Z"
+}

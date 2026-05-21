@@ -18,13 +18,10 @@ import { promises as fs } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { AgentExecutor, ExecutorTaskArgs } from "./executor/types.ts";
-import {
-    DEFAULT_CLAUDE_CONFIG_FILE,
-    DEFAULT_CLAUDE_DIR,
-} from "./executor/claude-code.ts";
+import { DEFAULT_CLAUDE_CONFIG_FILE } from "./executor/claude-code.ts";
 
-// Re-exports so existing callers (cli.ts) keep their import path.
-export { DEFAULT_CLAUDE_CONFIG_FILE, DEFAULT_CLAUDE_DIR };
+// Re-export so existing callers (cli.ts) keep their import path.
+export { DEFAULT_CLAUDE_CONFIG_FILE };
 
 export type RunnerFn = (
     cmd: string[],
