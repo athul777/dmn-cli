@@ -39,4 +39,12 @@ export function createVcsProvider(
 }
 
 export type { VcsProvider } from "./types.ts";
-export type { Pr, PrReview, ReviewComment, ReviewVerdict, OpenPrArgs, Spawn } from "./types.ts";
+export type {
+    MergeMethod,
+    OpenPrArgs,
+    Pr,
+    PrReview,
+    ReviewComment,
+    ReviewVerdict,
+    Spawn,
+} from "./types.ts";

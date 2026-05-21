@@ -677,7 +677,12 @@ function renderIssueShow(
     return lines.join("\n");
 }
 
-function deriveSlug(issue: Issue): string {
+/** Canonical issue→branch slug shared by `issue show`, `pr`, `diff`, and
+ *  `branch`. Exported so sibling CLI modules don't fork a third copy of
+ *  the same logic. The one in `cli.ts` predates POR-203 and is left in
+ *  place by design — the cli runtime never imports back from `issue.ts`
+ *  to keep the dependency graph one-way. */
+export function deriveSlug(issue: Issue): string {
     const titleSlug = issue.title
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, "-")

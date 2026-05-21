@@ -338,6 +338,177 @@ describe("GitHubVcsProvider.submitPrReview", () => {
     });
 });
 
+describe("GitHubVcsProvider.openPr — draft flag", () => {
+    test("includes draft:true in the JSON payload when args.draft is true", async () => {
+        let stdin: string | undefined;
+        const provider = new GitHubVcsProvider({
+            cwd: "/repo",
+            spawn: async (_cmd, opts) => {
+                stdin = opts.stdin;
+                return {
+                    exitCode: 0,
+                    stdout: JSON.stringify({
+                        number: 1,
+                        html_url: "u",
+                        head: { ref: "h" },
+                        base: { ref: "main" },
+                    }),
+                };
+            },
+        });
+        await provider.openPr({
+            base: "main",
+            head: "h",
+            title: "t",
+            body: "b",
+            draft: true,
+        });
+        const payload = JSON.parse(stdin ?? "{}");
+        expect(payload.draft).toBe(true);
+    });
+
+    test("omits draft from the payload when not requested (back-compat)", async () => {
+        let stdin: string | undefined;
+        const provider = new GitHubVcsProvider({
+            cwd: "/repo",
+            spawn: async (_cmd, opts) => {
+                stdin = opts.stdin;
+                return {
+                    exitCode: 0,
+                    stdout: JSON.stringify({
+                        number: 1,
+                        html_url: "u",
+                        head: { ref: "h" },
+                        base: { ref: "main" },
+                    }),
+                };
+            },
+        });
+        await provider.openPr({ base: "main", head: "h", title: "t", body: "b" });
+        const payload = JSON.parse(stdin ?? "{}");
+        expect(payload.draft).toBeUndefined();
+    });
+});
+
+describe("GitHubVcsProvider.submitPrReviewComment", () => {
+    test("posts a COMMENT-event review with the supplied body", async () => {
+        let stdin: string | undefined;
+        let cmd: string[] | undefined;
+        const provider = new GitHubVcsProvider({
+            cwd: "/repo",
+            spawn: async (c, opts) => {
+                cmd = c;
+                stdin = opts.stdin;
+                return { exitCode: 0, stdout: "{}" };
+            },
+        });
+        await provider.submitPrReviewComment(42, "thinking about it");
+        const payload = JSON.parse(stdin ?? "{}");
+        expect(payload).toEqual({
+            event: "COMMENT",
+            body: "thinking about it",
+        });
+        expect(cmd?.some((s) => s.includes("/pulls/42/reviews"))).toBe(true);
+    });
+
+    test("throws when gh exits non-zero", async () => {
+        const provider = new GitHubVcsProvider({
+            cwd: "/repo",
+            spawn: async () => ({ exitCode: 1, stdout: "boom" }),
+        });
+        await expect(
+            provider.submitPrReviewComment(42, "x"),
+        ).rejects.toThrow(/submitPrReviewComment failed/);
+    });
+});
+
+describe("GitHubVcsProvider.addPrComment", () => {
+    test("posts to issues/{n}/comments for a top-level conversation comment", async () => {
+        let stdin: string | undefined;
+        let cmd: string[] | undefined;
+        const provider = new GitHubVcsProvider({
+            cwd: "/repo",
+            spawn: async (c, opts) => {
+                cmd = c;
+                stdin = opts.stdin;
+                return { exitCode: 0, stdout: "{}" };
+            },
+        });
+        await provider.addPrComment(42, "hello");
+        const payload = JSON.parse(stdin ?? "{}");
+        expect(payload).toEqual({ body: "hello" });
+        expect(cmd?.some((s) => s.includes("/issues/42/comments"))).toBe(true);
+    });
+
+    test("inline comment resolves head SHA and posts to pulls/{n}/comments", async () => {
+        const calls: { cmd: string[]; stdin?: string }[] = [];
+        const provider = new GitHubVcsProvider({
+            cwd: "/repo",
+            spawn: async (cmd, opts) => {
+                calls.push({ cmd, stdin: opts.stdin });
+                if (cmd.some((s) => s.endsWith("/pulls/42") && !s.includes("/comments"))) {
+                    return { exitCode: 0, stdout: "abc123\n" };
+                }
+                return { exitCode: 0, stdout: "{}" };
+            },
+        });
+        await provider.addPrComment(42, "rename this", {
+            path: "src/foo.ts",
+            line: 10,
+        });
+        // First call resolves the head sha; second call posts the comment.
+        expect(calls.length).toBe(2);
+        const postCall = calls[1];
+        const payload = JSON.parse(postCall.stdin ?? "{}");
+        expect(payload).toEqual({
+            body: "rename this",
+            commit_id: "abc123",
+            path: "src/foo.ts",
+            line: 10,
+            side: "RIGHT",
+        });
+        expect(postCall.cmd.some((s) => s.includes("/pulls/42/comments"))).toBe(true);
+    });
+
+    test("throws when gh exits non-zero for top-level comment", async () => {
+        const provider = new GitHubVcsProvider({
+            cwd: "/repo",
+            spawn: async () => ({ exitCode: 1, stdout: "boom" }),
+        });
+        await expect(provider.addPrComment(42, "x")).rejects.toThrow(/addPrComment failed/);
+    });
+});
+
+describe("GitHubVcsProvider.mergePr", () => {
+    test("PUTs to /pulls/{n}/merge with merge_method", async () => {
+        let stdin: string | undefined;
+        let cmd: string[] | undefined;
+        const provider = new GitHubVcsProvider({
+            cwd: "/repo",
+            spawn: async (c, opts) => {
+                cmd = c;
+                stdin = opts.stdin;
+                return { exitCode: 0, stdout: "{}" };
+            },
+        });
+        await provider.mergePr(42, "squash");
+        const payload = JSON.parse(stdin ?? "{}");
+        expect(payload).toEqual({ merge_method: "squash" });
+        const xIdx = cmd?.indexOf("-X") ?? -1;
+        expect(xIdx).toBeGreaterThan(-1);
+        expect(cmd?.[xIdx + 1]).toBe("PUT");
+        expect(cmd?.some((s) => s.includes("/pulls/42/merge"))).toBe(true);
+    });
+
+    test("throws when merge endpoint rejects", async () => {
+        const provider = new GitHubVcsProvider({
+            cwd: "/repo",
+            spawn: async () => ({ exitCode: 1, stdout: "405 not mergeable" }),
+        });
+        await expect(provider.mergePr(42, "rebase")).rejects.toThrow(/mergePr failed/);
+    });
+});
+
 describe("GitHubVcsProvider rate-limit handling", () => {
     test("does not retry on a regular non-zero exit (no rate-limit signal)", async () => {
         let calls = 0;

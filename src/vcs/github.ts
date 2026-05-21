@@ -4,6 +4,7 @@
 // exhaust in a long-running orchestrator session.
 
 import type {
+    MergeMethod,
     OpenPrArgs,
     Pr,
     PrReview,
@@ -194,11 +195,15 @@ export class GitHubVcsProvider implements VcsProvider {
     }
 
     async openPr(args: OpenPrArgs): Promise<Pr> {
+        // `draft` is only included when true so the JSON payload matches
+        // the pre-POR-206 shape on the non-draft path. Keeps existing
+        // tests and recorded fixtures stable.
         const payload = JSON.stringify({
             base: args.base,
             head: args.head,
             title: args.title,
             body: args.body,
+            ...(args.draft ? { draft: true } : {}),
         });
         const result = await this.runWithRateLimitRetry([
             "gh",
@@ -233,6 +238,125 @@ export class GitHubVcsProvider implements VcsProvider {
             title: parsed.title,
             body: parsed.body ?? "",
         };
+    }
+
+    async submitPrReviewComment(prNumber: number, body: string): Promise<void> {
+        // event=COMMENT is the GitHub way to submit a review with no
+        // verdict change. Same endpoint as `submitPrReview`, different
+        // event name; kept distinct so the orchestrator-facing
+        // `ReviewVerdict` stays a two-state value.
+        const payload = JSON.stringify({ event: "COMMENT", body });
+        const result = await this.runWithRateLimitRetry([
+            "gh",
+            "api",
+            `repos/{owner}/{repo}/pulls/${prNumber}/reviews`,
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+            "--input",
+            "-",
+        ], { stdin: payload });
+        if (result.exitCode !== 0) {
+            throw new Error(
+                `submitPrReviewComment failed (exit ${result.exitCode}): ${result.stdout.slice(0, 500)}`,
+            );
+        }
+    }
+
+    async addPrComment(
+        prNumber: number,
+        body: string,
+        opts: { path?: string; line?: number } = {},
+    ): Promise<void> {
+        if (opts.path !== undefined && opts.line !== undefined) {
+            // Inline review comment. The pulls/{n}/comments endpoint
+            // requires a commit_id; resolve it from the PR head SHA.
+            const headSha = await this.resolvePrHeadSha(prNumber);
+            if (headSha === null) {
+                throw new Error(
+                    `addPrComment: could not resolve head commit for PR #${prNumber} (needed for inline comment)`,
+                );
+            }
+            const payload = JSON.stringify({
+                body,
+                commit_id: headSha,
+                path: opts.path,
+                line: opts.line,
+                side: "RIGHT",
+            });
+            const result = await this.runWithRateLimitRetry([
+                "gh",
+                "api",
+                `repos/{owner}/{repo}/pulls/${prNumber}/comments`,
+                "-X",
+                "POST",
+                "-H",
+                "Content-Type: application/json",
+                "--input",
+                "-",
+            ], { stdin: payload });
+            if (result.exitCode !== 0) {
+                throw new Error(
+                    `addPrComment failed (exit ${result.exitCode}): ${result.stdout.slice(0, 500)}`,
+                );
+            }
+            return;
+        }
+        // Top-level conversation comment. GitHub models PR conversations as
+        // issue comments, so the endpoint is issues/{n}/comments (PR
+        // numbers and issue numbers share a namespace in the same repo).
+        const payload = JSON.stringify({ body });
+        const result = await this.runWithRateLimitRetry([
+            "gh",
+            "api",
+            `repos/{owner}/{repo}/issues/${prNumber}/comments`,
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+            "--input",
+            "-",
+        ], { stdin: payload });
+        if (result.exitCode !== 0) {
+            throw new Error(
+                `addPrComment failed (exit ${result.exitCode}): ${result.stdout.slice(0, 500)}`,
+            );
+        }
+    }
+
+    async mergePr(prNumber: number, method: MergeMethod): Promise<void> {
+        const payload = JSON.stringify({ merge_method: method });
+        const result = await this.runWithRateLimitRetry([
+            "gh",
+            "api",
+            `repos/{owner}/{repo}/pulls/${prNumber}/merge`,
+            "-X",
+            "PUT",
+            "-H",
+            "Content-Type: application/json",
+            "--input",
+            "-",
+        ], { stdin: payload });
+        if (result.exitCode !== 0) {
+            throw new Error(
+                `mergePr failed (exit ${result.exitCode}): ${result.stdout.slice(0, 500)}`,
+            );
+        }
+    }
+
+    /** Look up the head commit SHA for an inline-comment anchor. */
+    private async resolvePrHeadSha(prNumber: number): Promise<string | null> {
+        const result = await this.runWithRateLimitRetry([
+            "gh",
+            "api",
+            `repos/{owner}/{repo}/pulls/${prNumber}`,
+            "--jq",
+            ".head.sha",
+        ]);
+        if (result.exitCode !== 0) return null;
+        const sha = result.stdout.trim();
+        return sha.length > 0 ? sha : null;
     }
 
     /**

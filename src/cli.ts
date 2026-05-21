@@ -16,6 +16,12 @@ import {
 import { createExecutor } from "./executor/index.ts";
 import type { AgentExecutor } from "./executor/types.ts";
 import { issueCmd as runIssueCmd } from "./issue.ts";
+import {
+    branchCmd as runBranchCmd,
+    diffCmd as runDiffCmd,
+    type PrSpawn,
+    prCmd as runPrCmd,
+} from "./pr.ts";
 import { buildSnapshot, type Snapshot } from "./snapshot.ts";
 import { loadTracker } from "./tracker/index.ts";
 import { LinearTrackerProvider } from "./tracker/linear.ts";
@@ -100,6 +106,9 @@ Usage:
   dmn skill validate <path>
   dmn mcp serve
   dmn issue <new|list|show|edit|update|transition|comment> ...
+  dmn pr <show|open|review|comment|merge> ...
+  dmn diff <issueId> [--json]
+  dmn branch <issueId> [--json]
   dmn status
   dmn halt
   dmn kill <task-id>
@@ -1989,6 +1998,93 @@ async function issueCmd(_argv: Argv): Promise<number> {
     });
 }
 
+/**
+ * Shared dependency-builder for the `pr`, `diff`, and `branch` subcommands.
+ * Same pattern as `issueCmd`: resolve config → tracker + vcs → forward the
+ * untouched args. Lives here (not in pr.ts) so the wire-up to `process.argv`
+ * and the singleton config stays in the CLI shell.
+ */
+function buildPrDeps() {
+    const config = getConfig();
+    const tracker = loadTracker(config, {
+        apiKey: resolveLinearToken(),
+        repoRoot: process.cwd(),
+    });
+    const vcs = createVcsProvider(config.vcs ?? { type: "github" }, {
+        cwd: process.cwd(),
+    });
+    const baseBranch = config.baseBranch.source === "literal"
+        ? config.baseBranch.value
+        : "main";
+    return {
+        tracker,
+        vcs,
+        io: {
+            out: (s: string) => console.log(s),
+            err: (s: string) => console.error(s),
+        },
+        cwd: process.cwd(),
+        spawn: defaultPrSpawn,
+        defaultBase: baseBranch,
+        prTitleFormat: config.prTitleFormat,
+        prBodyPrefix: config.prBodyPrefix,
+    };
+}
+
+const defaultPrSpawn: PrSpawn = async (cmd, opts) => {
+    const proc = Bun.spawn(cmd, {
+        cwd: opts.cwd,
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+    });
+    const [stdout, stderr] = await Promise.all([
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+    ]);
+    const exitCode = await proc.exited;
+    return { exitCode, stdout: stdout + stderr };
+};
+
+/**
+ * `dmn pr …` — VCS subcommands. See `src/pr.ts` for the per-subcommand
+ * spec; this wrapper only handles dependency construction.
+ */
+async function prCmd(_argv: Argv): Promise<number> {
+    let deps;
+    try {
+        deps = buildPrDeps();
+    } catch (e) {
+        console.error(`error: ${(e as Error).message}`);
+        return 1;
+    }
+    return runPrCmd(process.argv.slice(3), deps);
+}
+
+/** `dmn diff <id>` — show the diff between base branch and issue branch. */
+async function diffCmd(_argv: Argv): Promise<number> {
+    let deps;
+    try {
+        deps = buildPrDeps();
+    } catch (e) {
+        console.error(`error: ${(e as Error).message}`);
+        return 1;
+    }
+    return runDiffCmd(process.argv.slice(3), deps);
+}
+
+/** `dmn branch <id>` — print the canonical branch name for the issue. */
+async function branchCmd(_argv: Argv): Promise<number> {
+    let deps;
+    try {
+        deps = buildPrDeps();
+    } catch (e) {
+        console.error(`error: ${(e as Error).message}`);
+        return 1;
+    }
+    return runBranchCmd(process.argv.slice(3), deps);
+}
+
 const subcommands = {
     "init": init,
     "run-phase": runPhase,
@@ -1999,6 +2095,9 @@ const subcommands = {
     "skill": skillCmd,
     "mcp": mcpCmd,
     "issue": issueCmd,
+    "pr": prCmd,
+    "diff": diffCmd,
+    "branch": branchCmd,
     "status": status,
     "halt": halt,
     "kill": killTask,
