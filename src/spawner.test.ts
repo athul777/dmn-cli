@@ -38,6 +38,7 @@ const baseTaskArgs: ExecutorTaskArgs = {
     publishDevPort: true,
     statusFile: ".dmn-status.json",
     verdictFile: ".dmn-review-verdict",
+    skills: [],
 };
 
 describe("buildGitWorktreeAddArgs", () => {

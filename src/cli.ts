@@ -62,6 +62,17 @@ import {
 } from "./workflows/loader.ts";
 import { formatValidationErrors, parseWorkflowFile } from "./workflows/parser.ts";
 import type { WorkflowOutputs } from "./workflows/outputs.ts";
+import {
+    filterSkillsByEnv,
+    listSkills,
+    loadSkill,
+    loadSkills,
+} from "./skills/loader.ts";
+import {
+    formatValidationErrors as formatSkillValidationErrors,
+    parseSkillFile,
+} from "./skills/parser.ts";
+import type { Skill } from "./skills/types.ts";
 
 function orchestratorLabels(): string[] {
     const p = getConfig().labelPrefix;
@@ -102,6 +113,9 @@ Usage:
   dmn workflow list
   dmn workflow show <name>
   dmn workflow validate <path>
+  dmn skill list
+  dmn skill show <name>
+  dmn skill validate <path>
   dmn status
   dmn halt
   dmn kill <task-id>
@@ -1206,6 +1220,10 @@ async function executeTask(args: ExecuteTaskArgs): Promise<TaskResult> {
         task.container_id = containerName;
         await writeActiveRun(run);
         const config = getConfig();
+        const skills = await resolveStepSkills(step.skills, {
+            GH_TOKEN: args.ghToken,
+            LINEAR_API_KEY: args.linearApiKey,
+        }, args.repoRoot, task.id, step.name);
         const { exitCode } = await spawnContainer(
             args.executor,
             {
@@ -1224,6 +1242,7 @@ async function executeTask(args: ExecuteTaskArgs): Promise<TaskResult> {
                     config.devServers.length === 0,
                 statusFile: statusFilename(),
                 verdictFile: verdictFilename(),
+                skills,
             },
             { logFile: log },
         );
@@ -1279,6 +1298,37 @@ async function executeTask(args: ExecuteTaskArgs): Promise<TaskResult> {
         result: "needs_human",
         failure: workflowFailureToTaskFailure(result.failure),
     };
+}
+
+/**
+ * Resolve a workflow step's declared skill names into full Skill records
+ * and drop any whose `env_required` deps are missing from `availableEnv`.
+ * Each dropped skill is logged so an operator notices a misconfigured
+ * environment (e.g., `LINEAR_API_KEY` not set) instead of silently
+ * losing MCP coverage at runtime.
+ *
+ * `repoRoot` is forwarded to the skills loader so a project-local
+ * `.dmn/skills/` override of a bundled skill takes precedence. Loading
+ * errors (missing file, validation error) surface as thrown exceptions —
+ * the workflow executor's retry machinery will classify them as a step
+ * strike, which is the right behavior for a misconfigured workflow.
+ */
+async function resolveStepSkills(
+    skillNames: string[],
+    availableEnv: Record<string, string | undefined>,
+    repoRoot: string,
+    taskId: string,
+    stepName: string,
+): Promise<Skill[]> {
+    if (skillNames.length === 0) return [];
+    const all = await loadSkills(skillNames, repoRoot);
+    const { kept, dropped } = filterSkillsByEnv(all, availableEnv);
+    for (const d of dropped) {
+        console.warn(
+            `[${taskId}] skipping skill '${d.skill.name}' on step '${stepName}': missing env [${d.missing.join(", ")}]`,
+        );
+    }
+    return kept;
 }
 
 function workflowFailureToTaskFailure(f: WorkflowFailure): TaskFailure {
@@ -1782,6 +1832,9 @@ async function workflowCmd(argv: Argv): Promise<number> {
             console.log(
                 `      outputs_to_next_step:  [${s.outputs_to_next_step.join(", ")}]`,
             );
+            console.log(
+                `      skills:                [${s.skills.join(", ")}]`,
+            );
             if (s.on_changes_needed) {
                 console.log(
                     `      on_changes_needed:     rerun=${s.on_changes_needed.rerun_step} max=${s.on_changes_needed.max_revisions}`,
@@ -1820,6 +1873,91 @@ async function workflowCmd(argv: Argv): Promise<number> {
     return 1;
 }
 
+/**
+ * `dmn skill {list, show, validate}` — inspect skill YAML definitions.
+ * Skills are the per-step MCP server attachments a workflow declares
+ * via `skills: [name1, name2]`. Like workflows, they're resolved against
+ * `.dmn/skills/<name>.yml` (user override) and then the bundled
+ * `templates/skills/` (default). This subcommand mirrors `dmn workflow`
+ * so operators can sanity-check a skill without spawning a run.
+ */
+async function skillCmd(argv: Argv): Promise<number> {
+    const sub = argv.positional[0];
+    if (!sub) {
+        console.error("error: skill requires a subcommand");
+        console.error("usage: dmn skill {list|show <name>|validate <path>}");
+        return 1;
+    }
+    if (sub === "list") {
+        let entries;
+        try {
+            entries = await listSkills();
+        } catch (e) {
+            console.error(`error: ${(e as Error).message}`);
+            return 1;
+        }
+        if (entries.length === 0) {
+            console.log("no skills found (none bundled, none under .dmn/skills/).");
+            return 0;
+        }
+        const nameWidth = Math.max(4, ...entries.map((e) => e.name.length));
+        console.log(`${"NAME".padEnd(nameWidth)}  SOURCE`);
+        for (const e of entries) {
+            console.log(`${e.name.padEnd(nameWidth)}  ${e.source} (${e.path})`);
+        }
+        return 0;
+    }
+    if (sub === "show") {
+        const name = argv.positional[1];
+        if (!name) {
+            console.error("error: skill show requires a skill name");
+            console.error("usage: dmn skill show <name>");
+            return 1;
+        }
+        let skill;
+        try {
+            skill = await loadSkill(name);
+        } catch (e) {
+            console.error(`error: ${(e as Error).message}`);
+            return 1;
+        }
+        console.log(`name:         ${skill.name}`);
+        console.log(`description:  ${skill.description.trim()}`);
+        console.log(`type:         ${skill.type}`);
+        console.log(`env_required: [${skill.env_required.join(", ")}]`);
+        console.log(`config:`);
+        for (const line of JSON.stringify(skill.config, null, 2).split("\n")) {
+            console.log(`  ${line}`);
+        }
+        return 0;
+    }
+    if (sub === "validate") {
+        const path = argv.positional[1];
+        if (!path) {
+            console.error("error: skill validate requires a path");
+            console.error("usage: dmn skill validate <path>");
+            return 1;
+        }
+        let res;
+        try {
+            res = await parseSkillFile(path);
+        } catch (e) {
+            console.error(`error: cannot read ${path}: ${(e as Error).message}`);
+            return 1;
+        }
+        if (!res.ok) {
+            console.error(`skill ${path} is invalid:`);
+            console.error(formatSkillValidationErrors(res.errors));
+            return 1;
+        }
+        console.log(`skill ${path} is valid (type=${res.skill.type}).`);
+        return 0;
+    }
+    console.error(`error: unknown skill subcommand '${sub}'`);
+    console.error("usage: dmn skill {list|show <name>|validate <path>}");
+    return 1;
+}
+
 const subcommands = {
     "init": init,
     "run-phase": runPhase,
@@ -1827,6 +1965,7 @@ const subcommands = {
     "lint": lint,
     "validate-phase-plan": validatePhasePlanCmd,
     "workflow": workflowCmd,
+    "skill": skillCmd,
     "status": status,
     "halt": halt,
     "kill": killTask,

@@ -12,6 +12,7 @@
 // pack and lives under `templates/agents/<templatePack>/`.
 
 import type { DevServerConfig } from "../config.ts";
+import type { Skill } from "../skills/types.ts";
 import type { StatusFile } from "../watcher.ts";
 
 /**
@@ -49,6 +50,13 @@ export type ExecutorTaskArgs = {
     statusFile: string;
     /** Review verdict filename the runner writes to inside the worktree. */
     verdictFile: string;
+    /** Skill records attached to this step (resolved + env-filtered by
+     *  the orchestrator). Serialised into the container as
+     *  `DMN_SKILLS_JSON`, where the entrypoint expands them into a
+     *  generated `mcp-config.json`. Empty array means no MCP servers
+     *  are attached — the entrypoint falls back to the bundled static
+     *  config in that case. */
+    skills: Skill[];
 };
 
 /**

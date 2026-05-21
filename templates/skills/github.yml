@@ -1,0 +1,18 @@
+# GitHub's hosted MCP server. Lets the agent read PR diffs, post review
+# comments, and inspect repository metadata via the GitHub MCP endpoint.
+# Authenticates against the same GH_TOKEN the agent already uses for
+# `gh` CLI calls, so no extra credential plumbing is needed.
+
+name: github
+description: |
+  GitHub MCP server. Lets the agent read PR diffs, list commits, fetch
+  issue comments, and post review feedback through a structured API.
+  Authenticates via Bearer token (GH_TOKEN).
+type: mcp
+env_required:
+    - GH_TOKEN
+config:
+    type: http
+    url: https://api.githubcopilot.com/mcp/
+    headers:
+        Authorization: "Bearer ${GH_TOKEN}"

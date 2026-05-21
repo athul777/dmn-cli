@@ -14,6 +14,7 @@ function workflow(overrides: Partial<Workflow> = {}): Workflow {
                 success_criteria: "status_file_ok",
                 outputs_to_next_step: ["pr_number"],
                 retry_policy: { max_strikes: 3, max_transient_retries: 5 },
+                skills: [],
             },
             {
                 name: "review",
@@ -23,6 +24,7 @@ function workflow(overrides: Partial<Workflow> = {}): Workflow {
                 outputs_to_next_step: [],
                 on_changes_needed: { rerun_step: "implement", max_revisions: 3 },
                 retry_policy: { max_strikes: 3, max_transient_retries: 5 },
+                skills: [],
             },
         ],
         ...overrides,
@@ -393,6 +395,7 @@ describe("executeWorkflow — single-step workflow", () => {
                 success_criteria: "status_file_ok",
                 outputs_to_next_step: [],
                 retry_policy: { max_strikes: 1, max_transient_retries: 1 },
+                skills: [],
             }],
         };
         let discoverCalls = 0;

@@ -328,3 +328,88 @@ steps:
         expect(res.errors[0].message).toMatch(/YAML parse error/);
     });
 });
+
+describe("parseWorkflowYaml — skills field (POR-208)", () => {
+    test("accepts a step with a `skills` list", () => {
+        const res = parseWorkflowYaml(`
+name: w
+description: ""
+steps:
+  - name: implement
+    agent_executor: claude-code
+    prompt_template: implement-container
+    success_criteria: status_file_ok
+    outputs_to_next_step: []
+    skills:
+      - playwright
+      - linear-server
+    retry_policy:
+      max_strikes: 1
+      max_transient_retries: 1
+`);
+        expect(res.ok).toBe(true);
+        if (!res.ok) return;
+        expect(res.workflow.steps[0].skills).toEqual(["playwright", "linear-server"]);
+    });
+
+    test("defaults skills to [] when omitted", () => {
+        const res = parseWorkflowYaml(`
+name: w
+description: ""
+steps:
+  - name: implement
+    agent_executor: claude-code
+    prompt_template: implement-container
+    success_criteria: status_file_ok
+    outputs_to_next_step: []
+    retry_policy:
+      max_strikes: 1
+      max_transient_retries: 1
+`);
+        expect(res.ok).toBe(true);
+        if (!res.ok) return;
+        expect(res.workflow.steps[0].skills).toEqual([]);
+    });
+
+    test("rejects a non-array skills value", () => {
+        const res = parseWorkflowYaml(`
+name: w
+description: ""
+steps:
+  - name: implement
+    agent_executor: claude-code
+    prompt_template: implement-container
+    success_criteria: status_file_ok
+    outputs_to_next_step: []
+    skills: "playwright"
+    retry_policy:
+      max_strikes: 1
+      max_transient_retries: 1
+`);
+        expect(res.ok).toBe(false);
+        if (res.ok) return;
+        expect(res.errors.some((e) => e.path === "steps[0].skills")).toBe(true);
+    });
+
+    test("rejects empty-string entries in skills", () => {
+        const res = parseWorkflowYaml(`
+name: w
+description: ""
+steps:
+  - name: implement
+    agent_executor: claude-code
+    prompt_template: implement-container
+    success_criteria: status_file_ok
+    outputs_to_next_step: []
+    skills:
+      - ""
+      - playwright
+    retry_policy:
+      max_strikes: 1
+      max_transient_retries: 1
+`);
+        expect(res.ok).toBe(false);
+        if (res.ok) return;
+        expect(res.errors.some((e) => e.path === "steps[0].skills[0]")).toBe(true);
+    });
+});

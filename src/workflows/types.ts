@@ -60,6 +60,11 @@ export type WorkflowStep = {
      *  step whose verdict can be `changes_needed`. */
     on_changes_needed?: OnChangesNeeded;
     retry_policy: RetryPolicy;
+    /** Names of Skill records to attach to the container for this step.
+     *  Each name is resolved against `.dmn/skills/` (user override) then
+     *  `templates/skills/` (bundled). Empty / omitted means no MCP
+     *  servers are wired up for this step. */
+    skills: string[];
 };
 
 export type Workflow = {

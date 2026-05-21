@@ -1,0 +1,25 @@
+# dmn's own MCP server — exposes the local tracker (POR-211) so the
+# agent can read and write issue records when the project uses
+# `tracker: { type: "local" }` instead of Linear. The server itself is
+# implemented in a later issue; this record exists today so workflows
+# can declare the dependency now and have it light up automatically once
+# the implementation lands.
+#
+# The placeholder `command:` runs the as-yet-unpublished
+# `@labyrinthlabs/dmn-tracker-mcp` package via `bunx`. Until that
+# package ships, attaching this skill will cause the MCP handshake to
+# fail — keep the attachment behind a workflow that the local tracker
+# project will adopt only once the server is on npm.
+
+name: dmn-tracker
+description: |
+  dmn's own MCP server exposing the local tracker (POR-211). Mirrors the
+  read/write surface of the Linear MCP server (get issue, update status,
+  post comment) for projects that don't use Linear. Forward-declared;
+  the server implementation lands in a follow-up issue.
+type: mcp
+env_required: []
+config:
+    command: bunx
+    args:
+        - "@labyrinthlabs/dmn-tracker-mcp"

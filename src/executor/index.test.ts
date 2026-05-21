@@ -62,6 +62,7 @@ describe("createExecutor", () => {
             publishDevPort: false,
             statusFile: ".dmn-status.json",
             verdictFile: ".dmn-review-verdict",
+            skills: [],
         });
         expect(cmd).toContain("CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat-xxx");
     });
@@ -89,6 +90,7 @@ describe("createExecutor", () => {
             publishDevPort: false,
             statusFile: ".dmn-status.json",
             verdictFile: ".dmn-review-verdict",
+            skills: [],
         });
         expect(cmd).toContain("CLAUDE_EFFORT=medium");
         expect(cmd).toContain("CLAUDE_MODEL=claude-opus-4-7");

@@ -1,0 +1,24 @@
+# Linear's hosted MCP server. The agent uses it to read the issue body,
+# update the issue status, post comments back, etc. Bearer-token
+# authenticated because the headless container cannot complete OAuth (the
+# redirect would land at localhost inside the container and Claude Code
+# would hang waiting for the callback).
+#
+# When LINEAR_API_KEY is not present in the spawn environment, the
+# orchestrator drops this skill from the step's MCP config rather than
+# forwarding a 401-prone server. That makes the skill suitable for the
+# default `linear` tracker config while remaining a no-op for the
+# `local` tracker config (POR-211) — which has no LINEAR_API_KEY at all.
+
+name: linear-server
+description: |
+  Linear API MCP server. Lets the agent read/write Linear issues from
+  inside the container. Authenticates via Bearer token (LINEAR_API_KEY).
+type: mcp
+env_required:
+    - LINEAR_API_KEY
+config:
+    type: http
+    url: https://mcp.linear.app/mcp
+    headers:
+        Authorization: "Bearer ${LINEAR_API_KEY}"
