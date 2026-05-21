@@ -242,13 +242,14 @@ export function buildDmnMcpServer(tracker: TrackerProvider): McpServer {
         "dmn_link_blocker",
         {
             description:
-                "Add a blocker relation: `from` becomes blocked by `to`. Implemented as a patch through updateIssue's blockers field; trackers that lack a typed relation API persist this in the issue body.",
+                "Add a blocker relation: `from` becomes blocked by `to`. Requires the configured tracker to implement typed blocker mutations (TrackerProvider.setBlockers); refuses to run otherwise rather than silently writing to the issue description.",
             inputSchema: {
                 from: z.string().describe("Issue that will be blocked."),
                 to: z.string().describe("Issue that blocks `from`."),
             },
         },
         async ({ from, to }) => {
+            requireBlockerMutations(tracker);
             const issue = await tracker.getIssue(from);
             if (issue.blockers.includes(to)) {
                 return {
@@ -259,9 +260,7 @@ export function buildDmnMcpServer(tracker: TrackerProvider): McpServer {
                 };
             }
             const next = [...issue.blockers, to];
-            const updated = await tracker.updateIssue(from, {
-                description: serializeBlockersPatch(issue, next),
-            });
+            const updated = await tracker.setBlockers!(from, next);
             return { content: [asJsonText(updated)] };
         },
     );
@@ -270,13 +269,14 @@ export function buildDmnMcpServer(tracker: TrackerProvider): McpServer {
         "dmn_unlink_blocker",
         {
             description:
-                "Remove a blocker relation: `from` is no longer blocked by `to`.",
+                "Remove a blocker relation: `from` is no longer blocked by `to`. Requires the configured tracker to implement typed blocker mutations (TrackerProvider.setBlockers).",
             inputSchema: {
                 from: z.string().describe("Issue currently blocked."),
                 to: z.string().describe("Issue that was blocking `from`."),
             },
         },
         async ({ from, to }) => {
+            requireBlockerMutations(tracker);
             const issue = await tracker.getIssue(from);
             if (!issue.blockers.includes(to)) {
                 return {
@@ -287,9 +287,7 @@ export function buildDmnMcpServer(tracker: TrackerProvider): McpServer {
                 };
             }
             const next = issue.blockers.filter((b) => b !== to);
-            const updated = await tracker.updateIssue(from, {
-                description: serializeBlockersPatch(issue, next),
-            });
+            const updated = await tracker.setBlockers!(from, next);
             return { content: [asJsonText(updated)] };
         },
     );
@@ -341,28 +339,25 @@ export function buildDmnMcpServer(tracker: TrackerProvider): McpServer {
     return server;
 }
 
-/** Serialize the new blocker list into a description patch. The canonical
- *  UpdateIssuePatch surface (POR-200) does not include a `blockers` field
- *  — the orchestrator never mutated blockers historically — so providers
- *  that want real edge-table updates must implement it themselves. We
- *  encode the new list as a fenced block at the bottom of the
- *  description so the local tracker's parser (POR-202) can round-trip it.
- *  This is a pragmatic seam for the MCP today; replacing it with a typed
- *  `setBlockers` method on TrackerProvider is its own follow-up. */
-function serializeBlockersPatch(issue: Issue, blockers: string[]): string {
-    const fence = "```dmn:blockers";
-    const closing = "```";
-    const stripped = issue.description.replace(
-        new RegExp(`\\n*${escapeRegExp(fence)}[\\s\\S]*?${escapeRegExp(closing)}\\n*$`),
-        "",
-    );
-    const body = stripped.trimEnd();
-    const block = `${fence}\n${blockers.join("\n")}\n${closing}`;
-    return body.length > 0 ? `${body}\n\n${block}` : block;
-}
-
-function escapeRegExp(s: string): string {
-    return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** Refuse to run blocker-mutation tools against a tracker that has not
+ *  opted into typed blocker edges via TrackerProvider.setBlockers. Writing
+ *  blockers into the description as a fallback is worse than a no-op:
+ *  it returns an apparently-successful Issue while the underlying blocker
+ *  relation never changes (e.g. against Linear, whose native blocker
+ *  edges live outside the description). Throwing here surfaces the gap
+ *  immediately at tool-call time. */
+function requireBlockerMutations(
+    tracker: TrackerProvider,
+): asserts tracker is TrackerProvider & {
+    setBlockers: NonNullable<TrackerProvider["setBlockers"]>;
+} {
+    if (typeof tracker.setBlockers !== "function") {
+        throw new Error(
+            `tracker '${tracker.type}' does not support blocker mutations through this tool ` +
+                `(TrackerProvider.setBlockers is not implemented). ` +
+                `Use the tracker's native UI to set blocker relations.`,
+        );
+    }
 }
 
 /** Production entrypoint: build the server bound to the tracker and wire

@@ -117,6 +117,18 @@ look up a sibling ticket's acceptance criteria).
 
 ## What's not here yet
 
+* Project / milestone tools: `dmn_list_projects`, `dmn_get_project`,
+  `dmn_create_project`, `dmn_list_milestones`, `dmn_get_milestone`.
+  The POR-211 spec listed these but they need a matching extension of
+  `TrackerProvider` (POR-200) plus a concrete implementation on
+  `LinearTrackerProvider` (POR-201), so they ship in a follow-up
+  alongside that interface extension. The `dmn://projects/{id}` resource
+  is implemented in this PR and covers the read-side use case for now.
+* Typed blocker mutations (`TrackerProvider.setBlockers`) backed by the
+  Linear provider. `dmn_link_blocker` / `dmn_unlink_blocker` are wired
+  to a capability check today; they refuse to run when the configured
+  tracker doesn't implement `setBlockers`, rather than scribbling a
+  blocker list into the issue description and silently losing the edit.
 * `--http` transport (SSE / Streamable HTTP). Stdio is the only transport
   today — sufficient for every local-agent integration.
 * Orchestration tools (`dmn_start_task`, `dmn_get_logs`, `dmn_review_pr`).

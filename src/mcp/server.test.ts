@@ -38,10 +38,16 @@ function makeIssue(overrides: Partial<Issue> = {}): Issue {
     };
 }
 
-function makeMockTracker(seed: Issue[] = [makeIssue()]): {
+type MockTrackerOptions = { supportsBlockerMutations?: boolean };
+
+function makeMockTracker(
+    seed: Issue[] = [makeIssue()],
+    opts: MockTrackerOptions = {},
+): {
     tracker: TrackerProvider;
     calls: Call[];
 } {
+    const supportsBlockerMutations = opts.supportsBlockerMutations ?? true;
     const issues = new Map<string, Issue>();
     for (const i of seed) issues.set(i.id, i);
     const calls: Call[] = [];
@@ -115,6 +121,16 @@ function makeMockTracker(seed: Issue[] = [makeIssue()]): {
             return updated;
         },
     };
+    if (supportsBlockerMutations) {
+        tracker.setBlockers = async (id: string, blockers: string[]) => {
+            calls.push({ method: "setBlockers", args: { id, blockers } });
+            const issue = issues.get(id);
+            if (!issue) throw new Error(`not found: ${id}`);
+            const updated: Issue = { ...issue, blockers };
+            issues.set(id, updated);
+            return updated;
+        };
+    }
     return { tracker, calls };
 }
 
@@ -130,10 +146,36 @@ async function connectPair(tracker: TrackerProvider): Promise<Client> {
     return client;
 }
 
-function decodeJsonText(result: { content: unknown }): unknown {
-    const content = result.content as Array<{ type: string; text: string }>;
-    expect(content[0].type).toBe("text");
-    return JSON.parse(content[0].text);
+/** Narrow `CallToolResult.content` (a discriminated union of text/image/
+ *  resource_link/resource/audio blocks) to the text-block subset the
+ *  server actually emits. The SDK's response type is intentionally loose,
+ *  so we narrow at the test seam. */
+function textContent(
+    result: unknown,
+): Array<{ type: "text"; text: string }> {
+    const content = (result as { content: unknown }).content;
+    return content as Array<{ type: "text"; text: string }>;
+}
+
+function decodeJsonText(result: unknown): unknown {
+    const blocks = textContent(result);
+    expect(blocks[0]?.type).toBe("text");
+    return JSON.parse(blocks[0]!.text);
+}
+
+/** Narrow `ReadResourceResult.contents[i]` (text-or-blob union) to the
+ *  text branch. The SDK gives us a `{ uri, text?, blob? }`-shaped union
+ *  per entry; resource handlers in this file always return the text
+ *  branch, so casting at the test seam is safe. */
+function textResource(
+    result: { contents: ReadonlyArray<unknown> },
+): { uri: string; text: string; mimeType?: string } {
+    const first = result.contents[0] as {
+        uri: string;
+        text: string;
+        mimeType?: string;
+    };
+    return first;
 }
 
 describe("dmn MCP server — initialize handshake", () => {
@@ -286,7 +328,7 @@ describe("dmn MCP server — tools/call", () => {
             method: "transitionStatus",
             args: { id: "POR-1", status: "in_review" },
         }]);
-        const text = (result.content as Array<{ text: string }>)[0].text;
+        const text = textContent(result)[0]?.text ?? "";
         expect(text).toContain("POR-1");
         expect(text).toContain("in_review");
     });
@@ -335,42 +377,42 @@ describe("dmn MCP server — tools/call", () => {
             name: "dmn_link_blocker",
             arguments: { from: "POR-1", to: "POR-2" },
         });
-        const text = (result.content as Array<{ text: string }>)[0].text;
+        const text = textContent(result)[0]?.text ?? "";
         expect(text).toContain("already blocked");
-        expect(calls.find((c) => c.method === "updateIssue")).toBeUndefined();
+        expect(calls.find((c) => c.method === "setBlockers")).toBeUndefined();
     });
 
-    test("dmn_link_blocker patches the description to add a blocker", async () => {
+    test("dmn_link_blocker delegates to setBlockers with the new edge list", async () => {
         const { tracker, calls } = makeMockTracker([
-            makeIssue({ id: "POR-1", description: "intro" }),
+            makeIssue({ id: "POR-1", blockers: ["POR-3"] }),
         ]);
         const client = await connectPair(tracker);
-        await client.callTool({
+        const result = await client.callTool({
             name: "dmn_link_blocker",
             arguments: { from: "POR-1", to: "POR-2" },
         });
-        const updateCall = calls.find((c) => c.method === "updateIssue");
-        expect(updateCall).toBeDefined();
-        const args = updateCall!.args as { id: string; patch: UpdateIssuePatch };
-        expect(args.id).toBe("POR-1");
-        expect(args.patch.description).toContain("```dmn:blockers");
-        expect(args.patch.description).toContain("POR-2");
-        expect(args.patch.description).toContain("intro");
+        const setCall = calls.find((c) => c.method === "setBlockers");
+        expect(setCall?.args).toEqual({
+            id: "POR-1",
+            blockers: ["POR-3", "POR-2"],
+        });
+        const updated = decodeJsonText(result) as Issue;
+        expect(updated.blockers).toEqual(["POR-3", "POR-2"]);
     });
 
-    test("dmn_unlink_blocker removes only the requested edge", async () => {
+    test("dmn_unlink_blocker delegates to setBlockers with the edge removed", async () => {
         const { tracker, calls } = makeMockTracker([
             makeIssue({ id: "POR-1", blockers: ["POR-2", "POR-3"] }),
         ]);
         const client = await connectPair(tracker);
-        await client.callTool({
+        const result = await client.callTool({
             name: "dmn_unlink_blocker",
             arguments: { from: "POR-1", to: "POR-2" },
         });
-        const updateCall = calls.find((c) => c.method === "updateIssue");
-        const args = updateCall!.args as { id: string; patch: UpdateIssuePatch };
-        expect(args.patch.description).toContain("POR-3");
-        expect(args.patch.description).not.toContain("POR-2");
+        const setCall = calls.find((c) => c.method === "setBlockers");
+        expect(setCall?.args).toEqual({ id: "POR-1", blockers: ["POR-3"] });
+        const updated = decodeJsonText(result) as Issue;
+        expect(updated.blockers).toEqual(["POR-3"]);
     });
 
     test("dmn_unlink_blocker is a no-op when the edge is absent", async () => {
@@ -382,9 +424,39 @@ describe("dmn MCP server — tools/call", () => {
             name: "dmn_unlink_blocker",
             arguments: { from: "POR-1", to: "POR-2" },
         });
-        const text = (result.content as Array<{ text: string }>)[0].text;
+        const text = textContent(result)[0]?.text ?? "";
         expect(text).toContain("not blocked");
-        expect(calls.find((c) => c.method === "updateIssue")).toBeUndefined();
+        expect(calls.find((c) => c.method === "setBlockers")).toBeUndefined();
+    });
+
+    test("dmn_link_blocker refuses when the tracker has no setBlockers", async () => {
+        const { tracker } = makeMockTracker(
+            [makeIssue({ id: "POR-1" })],
+            { supportsBlockerMutations: false },
+        );
+        const client = await connectPair(tracker);
+        const result = await client.callTool({
+            name: "dmn_link_blocker",
+            arguments: { from: "POR-1", to: "POR-2" },
+        });
+        expect(result.isError).toBe(true);
+        const text = textContent(result)[0]?.text ?? "";
+        expect(text).toContain("setBlockers");
+    });
+
+    test("dmn_unlink_blocker refuses when the tracker has no setBlockers", async () => {
+        const { tracker } = makeMockTracker(
+            [makeIssue({ id: "POR-1", blockers: ["POR-2"] })],
+            { supportsBlockerMutations: false },
+        );
+        const client = await connectPair(tracker);
+        const result = await client.callTool({
+            name: "dmn_unlink_blocker",
+            arguments: { from: "POR-1", to: "POR-2" },
+        });
+        expect(result.isError).toBe(true);
+        const text = textContent(result)[0]?.text ?? "";
+        expect(text).toContain("setBlockers");
     });
 });
 
@@ -402,11 +474,11 @@ describe("dmn MCP server — resources/read", () => {
         const client = await connectPair(tracker);
         const result = await client.readResource({ uri: "dmn://issues/POR-7" });
         expect(result.contents).toHaveLength(1);
-        const text = result.contents[0].text as string;
-        expect(text).toContain("# POR-7 — the issue");
-        expect(text).toContain("in_progress");
-        expect(text).toContain("the body");
-        expect(result.contents[0].mimeType).toBe("text/markdown");
+        const first = textResource(result);
+        expect(first.text).toContain("# POR-7 — the issue");
+        expect(first.text).toContain("in_progress");
+        expect(first.text).toContain("the body");
+        expect(first.mimeType).toBe("text/markdown");
     });
 
     test("dmn://projects/{id} lists issues with their canonical status", async () => {
@@ -423,7 +495,7 @@ describe("dmn MCP server — resources/read", () => {
         const result = await client.readResource({
             uri: "dmn://projects/proj-1",
         });
-        const text = result.contents[0].text as string;
+        const text = textResource(result).text;
         expect(text).toContain("Project proj-1");
         expect(text).toContain("POR-1");
         expect(text).toContain("POR-2");
