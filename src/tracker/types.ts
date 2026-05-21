@@ -1,0 +1,160 @@
+// TrackerProvider — dependency-inversion boundary between the orchestrator
+// and the issue tracker (Linear today; a file-backed local tracker, Jira,
+// GitHub Issues, Plane, Shortcut, etc. tomorrow). Today everything that
+// touches issues calls `linear.ts` directly and grep's literals like
+// "Queued" / "In Review" / "Done". This module defines the seam.
+//
+// The canonical state model is the orchestrator's lingua franca: each
+// provider supplies a `statusMap` that translates these canonical states
+// to/from its native vocabulary (Linear "Queued" → `queued`; Jira "To Do"
+// → `queued`; GitHub Issues `open + label:queued` → `queued`).
+//
+// This file is types-only. Concrete providers — `LinearTrackerProvider`
+// (POR-201) and `LocalTrackerProvider` (POR-202) — implement this
+// interface in follow-up issues. Call-site migration (snapshot.ts, cli.ts)
+// lands incrementally after that.
+
+/**
+ * Canonical orchestrator states. Every provider must map every native
+ * tracker state to one of these (or omit the issue from snapshots).
+ * Adding a value here is a coordinated change across all providers.
+ */
+export type CanonicalStatus =
+    | "queued"
+    | "in_progress"
+    | "in_review"
+    | "done"
+    | "needs_human"
+    | "canceled";
+
+/**
+ * Translation table from canonical → provider-native status name. The
+ * provider uses this in transitionStatus() to call its native API, and
+ * (inverted) when mapping fetched issues back into the canonical model.
+ */
+export type StatusMap = Record<CanonicalStatus, string>;
+
+/**
+ * Provider-agnostic issue shape. Every TrackerProvider returns Issues in
+ * this shape regardless of the underlying tracker. Provider-specific
+ * fields (Linear UUID, GitHub node id, Jira key) live in `nativeId` for
+ * round-tripping back into provider API calls.
+ */
+export type Issue = {
+    /** Public identifier callers use (e.g. "POR-200" for Linear). */
+    id: string;
+    /** Provider-native identifier for round-tripping into the tracker's
+     *  own API (Linear UUID, Jira issue key, GitHub node id). Same as
+     *  `id` for trackers without a separate internal id. */
+    nativeId: string;
+    title: string;
+    description: string;
+    status: CanonicalStatus;
+    labels: string[];
+    /** User identifier (email, login, or provider-native id). Null when
+     *  the issue is unassigned. */
+    assignee: string | null;
+    /** Ids of issues that block this one (the snapshot's dep edges). */
+    blockers: string[];
+    /** Project identifier the issue belongs to. */
+    project: string | null;
+    /** Milestone / cycle identifier when the tracker supports them. */
+    milestone: string | null;
+    /** ISO-8601 timestamps from the tracker. `completedAt` / `canceledAt`
+     *  are null for issues that have not yet reached those states. */
+    createdAt: string;
+    updatedAt: string;
+    completedAt: string | null;
+    canceledAt: string | null;
+};
+
+/** Input shape for createIssue. All fields except `title` are optional —
+ *  providers pick sensible defaults (e.g. status = "queued"). */
+export type CreateIssueInput = {
+    title: string;
+    description?: string;
+    status?: CanonicalStatus;
+    labels?: string[];
+    assignee?: string | null;
+    blockers?: string[];
+    project?: string | null;
+    milestone?: string | null;
+};
+
+/** Partial update applied to an existing issue. Omitted fields are left
+ *  untouched. `status` is canonical; provider translates via statusMap. */
+export type UpdateIssuePatch = {
+    title?: string;
+    description?: string;
+    status?: CanonicalStatus;
+    assignee?: string | null;
+    milestone?: string | null;
+};
+
+/**
+ * The dependency-inversion boundary itself. Every method is async because
+ * the local provider will round-trip to disk and remote providers to a
+ * network. Return types use the canonical `Issue` shape; providers map
+ * their native types into it.
+ */
+export interface TrackerProvider {
+    /** Human-friendly tag for logs and error messages, e.g. "linear",
+     *  "local". Matches the discriminant on `DmnConfig.tracker.type`. */
+    readonly type: string;
+
+    /** Snapshot-build entry point: fetch every issue in a project that
+     *  the snapshot stage may need to classify (active, blocked, done,
+     *  in-progress in a parallel session, …). */
+    listProjectIssues(projectId: string): Promise<Issue[]>;
+
+    /** Fetch one issue by its public identifier. */
+    getIssue(id: string): Promise<Issue>;
+
+    /** Move an issue to a canonical status. Provider translates via its
+     *  statusMap to whatever the native tracker calls that state. */
+    transitionStatus(id: string, status: CanonicalStatus): Promise<void>;
+
+    addLabel(id: string, label: string): Promise<void>;
+    removeLabel(id: string, label: string): Promise<void>;
+    postComment(id: string, body: string): Promise<void>;
+
+    /** List the ids of issues that block the given issue. Equivalent to
+     *  reading `issue.blockers`, but exposed as a method so providers
+     *  with cheaper "just the edges" queries can avoid hydrating the
+     *  full Issue payload. */
+    listBlockers(id: string): Promise<string[]>;
+
+    createIssue(input: CreateIssueInput): Promise<Issue>;
+    updateIssue(id: string, patch: UpdateIssuePatch): Promise<Issue>;
+}
+
+/**
+ * The default canonical → Linear native status mapping. Mirrors the
+ * literals that snapshot.ts and cli.ts grep for today, so existing
+ * Mandala/Portfolio teams keep the same behavior once linear.ts is
+ * refactored onto the interface in POR-201. Projects with custom Linear
+ * workflows override via `config.tracker.statusMap`.
+ */
+export const DEFAULT_LINEAR_STATUS_MAP: StatusMap = {
+    queued: "Queued",
+    in_progress: "In Progress",
+    in_review: "In Review",
+    done: "Done",
+    needs_human: "Todo",
+    canceled: "Canceled",
+};
+
+/**
+ * The default canonical → local-tracker status mapping. The local
+ * tracker (POR-202) stores statuses as the canonical names themselves,
+ * so this is the identity map. Exposed as a constant so the validation
+ * layer can hand it to providers without hardcoding strings.
+ */
+export const DEFAULT_LOCAL_STATUS_MAP: StatusMap = {
+    queued: "queued",
+    in_progress: "in_progress",
+    in_review: "in_review",
+    done: "done",
+    needs_human: "needs_human",
+    canceled: "canceled",
+};

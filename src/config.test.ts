@@ -171,6 +171,61 @@ describe("loadConfig", () => {
             /executor\.type must be 'claude-code'/,
         );
     });
+
+    test("leaves tracker undefined when the field is omitted (default applied by factory)", async () => {
+        await writeConfigFile(VALID_LITERAL_CONFIG);
+        const cfg = await loadConfig(tempDir);
+        expect(cfg.tracker).toBeUndefined();
+    });
+
+    test("accepts an explicit linear tracker block with statusMap override", async () => {
+        const statusMapJson = `{ queued: "To Do", in_progress: "Doing", in_review: "Reviewing", done: "Shipped", needs_human: "Escalated", canceled: "Cancelled" }`;
+        await writeConfigFile(
+            VALID_LITERAL_CONFIG.replace(
+                `template: "render",`,
+                `template: "render",\n    tracker: { type: "linear", statusMap: ${statusMapJson} },`,
+            ),
+        );
+        const cfg = await loadConfig(tempDir);
+        expect(cfg.tracker?.type).toBe("linear");
+        expect(cfg.tracker?.statusMap?.queued).toBe("To Do");
+    });
+
+    test("accepts a local tracker block", async () => {
+        await writeConfigFile(
+            VALID_LITERAL_CONFIG.replace(
+                `template: "render",`,
+                `template: "render",\n    tracker: { type: "local", dir: ".dmn/issues" },`,
+            ),
+        );
+        const cfg = await loadConfig(tempDir);
+        expect(cfg.tracker?.type).toBe("local");
+    });
+
+    test("throws when tracker.type is neither 'linear' nor 'local'", async () => {
+        await writeConfigFile(
+            VALID_LITERAL_CONFIG.replace(
+                `template: "render",`,
+                `template: "render",\n    tracker: { type: "imaginary" },`,
+            ),
+        );
+        await expect(loadConfig(tempDir)).rejects.toThrow(
+            /tracker\.type must be 'linear' or 'local'/,
+        );
+    });
+
+    test("throws when tracker.statusMap is missing a canonical status key", async () => {
+        const incomplete = `{ queued: "Q", in_progress: "P", in_review: "R", done: "D", needs_human: "N" }`;
+        await writeConfigFile(
+            VALID_LITERAL_CONFIG.replace(
+                `template: "render",`,
+                `template: "render",\n    tracker: { type: "linear", statusMap: ${incomplete} },`,
+            ),
+        );
+        await expect(loadConfig(tempDir)).rejects.toThrow(
+            /tracker\.statusMap\.canceled must be a non-empty string/,
+        );
+    });
 });
 
 describe("getConfig", () => {

@@ -9,6 +9,7 @@
 
 import { promises as fs } from "node:fs";
 import { resolve } from "node:path";
+import type { CanonicalStatus, StatusMap } from "./tracker/types.ts";
 
 export type DevServerConfig = {
     /** Health-check URL the runner waits on before exercising the app. */
@@ -31,6 +32,30 @@ export type BrowserVerificationConfig = {
     enabled: boolean;
     triggerGlobs: string[];
 };
+
+/** Tracker selection — picks which issue tracker the orchestrator reads
+ *  from and writes to. Optional in DmnConfig; defaults to
+ *  `{ type: "linear" }` so existing Linear-backed projects continue to
+ *  work unchanged. `statusMap` is the canonical → provider-native
+ *  translation table; when omitted, each provider supplies its own
+ *  default (see `DEFAULT_LINEAR_STATUS_MAP` / `DEFAULT_LOCAL_STATUS_MAP`
+ *  in `src/tracker/types.ts`). Provider-specific options (Linear team
+ *  key, local tracker directory) live alongside the discriminant. */
+export type TrackerConfig =
+    | {
+        type: "linear";
+        statusMap?: StatusMap;
+        /** Override the project's default Linear team key for tracker
+         *  operations. Defaults to `DmnConfig.linearTeamKey` when unset. */
+        teamKey?: string;
+    }
+    | {
+        type: "local";
+        statusMap?: StatusMap;
+        /** Directory the local tracker reads issue files from. Resolved
+         *  relative to the consumer's repo root. Defaults to `.dmn/issues`. */
+        dir?: string;
+    };
 
 /** Executor selection — picks which agent CLI runs inside the container.
  *  Optional in DmnConfig; defaults to `{ type: "claude-code" }` so existing
@@ -100,6 +125,11 @@ export type DmnConfig = {
      * pre-POR-205 GitHub-hardcoded behaviour.
      */
     vcs?: VcsConfig;
+
+    /** Selects which issue tracker backs this project. Optional —
+     *  defaults to `{ type: "linear" }` when unset so existing
+     *  Linear-backed projects continue to work without config changes. */
+    tracker?: TrackerConfig;
 };
 
 let _loaded: DmnConfig | null = null;
@@ -252,7 +282,48 @@ function validateConfig(
             );
         }
     }
+    if (raw.tracker !== undefined) {
+        validateTracker(raw.tracker, configPath);
+    }
     return raw as unknown as DmnConfig;
+}
+
+const CANONICAL_STATUSES: readonly CanonicalStatus[] = [
+    "queued",
+    "in_progress",
+    "in_review",
+    "done",
+    "needs_human",
+    "canceled",
+];
+
+function validateTracker(raw: unknown, configPath: string): void {
+    if (!raw || typeof raw !== "object") {
+        throw new Error(
+            `dmn.config.ts at ${configPath}: 'tracker' must be an object when present.`,
+        );
+    }
+    const t = raw as { type?: unknown; statusMap?: unknown };
+    if (t.type !== "linear" && t.type !== "local") {
+        throw new Error(
+            `dmn.config.ts at ${configPath}: tracker.type must be 'linear' or 'local' (got ${JSON.stringify(t.type)}).`,
+        );
+    }
+    if (t.statusMap !== undefined) {
+        if (!t.statusMap || typeof t.statusMap !== "object") {
+            throw new Error(
+                `dmn.config.ts at ${configPath}: tracker.statusMap must be an object when present.`,
+            );
+        }
+        const sm = t.statusMap as Record<string, unknown>;
+        for (const key of CANONICAL_STATUSES) {
+            if (typeof sm[key] !== "string" || (sm[key] as string).length === 0) {
+                throw new Error(
+                    `dmn.config.ts at ${configPath}: tracker.statusMap.${key} must be a non-empty string.`,
+                );
+            }
+        }
+    }
 }
 
 function typeOf(v: unknown): string {
