@@ -15,6 +15,7 @@ import {
 } from "./spawner.ts";
 import { createExecutor } from "./executor/index.ts";
 import type { AgentExecutor } from "./executor/types.ts";
+import { issueCmd as runIssueCmd } from "./issue.ts";
 import { buildSnapshot, type Snapshot } from "./snapshot.ts";
 import { loadTracker } from "./tracker/index.ts";
 import { LinearTrackerProvider } from "./tracker/linear.ts";
@@ -98,6 +99,7 @@ Usage:
   dmn skill show <name>
   dmn skill validate <path>
   dmn mcp serve
+  dmn issue <new|list|show|edit|update|transition|comment> ...
   dmn status
   dmn halt
   dmn kill <task-id>
@@ -1952,6 +1954,41 @@ async function mcpCmd(argv: Argv): Promise<number> {
     return 0;
 }
 
+/**
+ * `dmn issue …` — manage issues from the shell. Thin wrapper that builds
+ * a `TrackerProvider` from the resolved config + env, forwards the
+ * untouched subcommand args (so `--label +foo --label -bar`-style
+ * accumulation works — the shared `parseArgv` flattens those out), and
+ * delegates to `src/issue.ts` for the actual logic. Exit codes follow the
+ * spec in POR-203: 0/1/2/3 for success / not-found / invalid-transition
+ * / validation-error.
+ */
+async function issueCmd(_argv: Argv): Promise<number> {
+    const config = getConfig();
+    let tracker: TrackerProvider;
+    try {
+        tracker = loadTracker(config, {
+            apiKey: resolveLinearToken(),
+            repoRoot: process.cwd(),
+        });
+    } catch (e) {
+        console.error(`error: ${(e as Error).message}`);
+        return 1;
+    }
+    const vcs = createVcsProvider(config.vcs ?? { type: "github" }, {
+        cwd: process.cwd(),
+    });
+    // process.argv layout: [bun, cli.ts, "issue", ...issueArgs]. Slice past
+    // both the runtime stub and the "issue" subcommand token so the inner
+    // parser sees only its own arguments.
+    const args = process.argv.slice(3);
+    return runIssueCmd(args, tracker, {
+        out: (s) => console.log(s),
+        err: (s) => console.error(s),
+        vcs,
+    });
+}
+
 const subcommands = {
     "init": init,
     "run-phase": runPhase,
@@ -1961,6 +1998,7 @@ const subcommands = {
     "workflow": workflowCmd,
     "skill": skillCmd,
     "mcp": mcpCmd,
+    "issue": issueCmd,
     "status": status,
     "halt": halt,
     "kill": killTask,
