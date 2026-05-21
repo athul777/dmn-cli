@@ -93,11 +93,10 @@ Expect:
   Mandala run.
 - Both runs complete (or fail) independently.
 
-> Pre-known risk: both orchestrators publish dev-server port 5173 from
-> `implement` containers. If two `implement` tasks are in flight at the same
-> wall-clock moment, the second container's `docker run` will fail with a
-> port-already-in-use error. The state-dir layer is collision-free by
-> construction (different roots: `~/.dmn/<projectName>/` vs
-> `~/.mandala-orch/`); the port layer needs follow-up work — most likely
-> assigning ports per-project from `dmn.config.ts.devServers`. Tracked in
-> `docs/follow-ups.md`.
+> Both orchestrators publish dev-server ports from `implement` containers.
+> The state-dir layer is collision-free by construction (different roots:
+> `~/.dmn/<projectName>/` vs `~/.mandala-orch/`). For the port layer, set
+> a project-unique `hostPort` on each `devServers` entry in
+> `dmn.config.ts` so the two implement containers publish to distinct
+> host ports (e.g. Plexx → 25173, Mandala stays on legacy 5173). See
+> POR-177.

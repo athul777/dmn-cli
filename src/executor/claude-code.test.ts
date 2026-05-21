@@ -123,6 +123,82 @@ describe("buildClaudeDockerRunArgs — implement task", () => {
         expect(cmd).toContain("8080:8080");
     });
 
+    test("uses hostPort:port mapping when hostPort is set, leaving the in-container port intact", () => {
+        const cmd = buildClaudeDockerRunArgs(
+            {
+                ...baseImplementArgs,
+                publishDevPort: false,
+                devServers: [
+                    {
+                        url: "http://localhost:5173/",
+                        startCmd: "bun run dev",
+                        port: 5173,
+                        hostPort: 25173,
+                    },
+                ],
+            },
+            baseRunOpts,
+        );
+        expect(cmd).toContain("-p");
+        expect(cmd).toContain("25173:5173");
+        // The naive HOST==CONTAINER mapping must NOT appear — the whole
+        // point of hostPort is to peel the two apart.
+        expect(cmd).not.toContain("5173:5173");
+    });
+
+    test("two parallel project configs with distinct hostPorts publish to non-overlapping host ports", () => {
+        // Models smoke-test 4: two `dmn run` invocations against different
+        // projects, both running implement containers at the same wall-
+        // clock moment. With distinct hostPorts the host-side `-p`
+        // mappings do not collide, so the second container's `docker run`
+        // no longer fails with `bind: address already in use`.
+        const projectA: ExecutorTaskArgs = {
+            ...baseImplementArgs,
+            containerName: "dmn-PLX-1-implement",
+            publishDevPort: false,
+            devServers: [
+                { url: "http://localhost:5173/", startCmd: "bun run dev", port: 5173, hostPort: 25173 },
+            ],
+        };
+        const projectB: ExecutorTaskArgs = {
+            ...baseImplementArgs,
+            containerName: "dmn-MAN-1-implement",
+            publishDevPort: false,
+            devServers: [
+                { url: "http://localhost:5173/", startCmd: "bun run dev", port: 5173, hostPort: 35173 },
+            ],
+        };
+        const cmdA = buildClaudeDockerRunArgs(projectA, baseRunOpts);
+        const cmdB = buildClaudeDockerRunArgs(projectB, baseRunOpts);
+        const hostPortsOf = (cmd: string[]) =>
+            cmd
+                .map((tok, i) => (tok === "-p" ? cmd[i + 1] : null))
+                .filter((v): v is string => v !== null)
+                .map((m) => m.split(":")[0]);
+        const aHostPorts = hostPortsOf(cmdA);
+        const bHostPorts = hostPortsOf(cmdB);
+        expect(aHostPorts).toEqual(["25173"]);
+        expect(bHostPorts).toEqual(["35173"]);
+        // No overlap → no `bind: address already in use` when both
+        // containers start simultaneously.
+        const overlap = aHostPorts.filter((p) => bHostPorts.includes(p));
+        expect(overlap).toEqual([]);
+    });
+
+    test("hostPort falls back to container port when omitted (backwards compatible default)", () => {
+        const cmd = buildClaudeDockerRunArgs(
+            {
+                ...baseImplementArgs,
+                publishDevPort: false,
+                devServers: [
+                    { url: "http://localhost:5173/", startCmd: "bun run dev", port: 5173 },
+                ],
+            },
+            baseRunOpts,
+        );
+        expect(cmd).toContain("5173:5173");
+    });
+
     test("forwards CLAUDE_CODE_OAUTH_TOKEN when set on the executor opts", () => {
         const cmd = buildClaudeDockerRunArgs(baseImplementArgs, {
             ...baseRunOpts,
