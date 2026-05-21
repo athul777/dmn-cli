@@ -22,7 +22,7 @@ const config: DmnConfig = {
 
     devServers: [],
 
-    template: "opt-out",
+    template: "render",
 };
 
 export default config;
