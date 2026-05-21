@@ -1,57 +1,61 @@
 // Phase snapshot — build the immutable task list at run-start.
 //
 // "Snapshot" is the operator-facing word for "freeze the project state right
-// now and only execute that frozen list, even if Linear gets new issues mid-
-// run." Once `dmn run-phase` has produced a Snapshot and written
-// active-run.json, new Linear issues created in the same project are NOT
+// now and only execute that frozen list, even if the tracker gets new issues
+// mid-run." Once `dmn run-phase` has produced a Snapshot and written
+// active-run.json, new issues created in the same project are NOT
 // auto-included — that's the immutability contract from the design doc.
 //
-// Two halves: a pure `buildSnapshot()` over a fetched issue list (testable
-// without I/O), and a thin `fetchProjectIssues()` that pulls the raw input
-// from Linear's GraphQL. Skip rules per the design plan §"Per-Phase
-// Lifecycle":
+// Pure `buildSnapshot()` operates over an issue list (testable without I/O);
+// the orchestrator fetches the input via `TrackerProvider.listProjectIssues`.
+// Skip rules per the design plan §"Per-Phase Lifecycle":
 //
-//   * Todo / Queued        → executable task; included in `tasks` (implement + review)
-//   * In Review            → executable task; included in `tasks` as needs_review
-//                            (implement already done, review still pending; PR exists
-//                             but is not merged — NOT a satisfied blocker yet)
-//   * In Progress          → skipped with operator warning (parallel session
-//                            owns it); recorded as a known node so a
-//                            dependent in our run is recognised as blocked
-//   * Done                 → silently skipped but treated as pre-satisfied blocker
-//   * Backlog              → skipped entirely (not in dep graph)
-//   * Anything else        → skipped silently (Cancelled, Triage, etc.)
+//   * queued / needs_human  → executable task; included in `tasks`
+//                             (implement + review). Pre-POR-201 these
+//                             corresponded to Linear "Queued" / "Todo";
+//                             the canonical model unifies "ready to pick"
+//                             into a single concept by virtue of the
+//                             statusMap inversion.
+//   * in_review             → executable task; included in `tasks` as
+//                             needs_review (implement already done, review
+//                             still pending; PR exists but is not merged —
+//                             NOT a satisfied blocker yet)
+//   * in_progress           → skipped with operator warning (parallel
+//                             session owns it); recorded as a known node
+//                             so a dependent in our run is recognised as
+//                             blocked
+//   * done / canceled       → silently skipped but treated as pre-satisfied
+//                             blockers
+//   * Anything else         → not surfaced by the provider (states with no
+//                             canonical statusMap entry are filtered out
+//                             during fetch; e.g. Linear "Backlog" / "Triage")
 //
-// Cycle detection runs over the full known graph (Todo/Queued/In
-// Progress/In Review/Done) and aborts the run on detection. We do not
-// attempt to break cycles automatically; an operator must edit Linear.
+// Cycle detection runs over the full known graph (queued/needs_human/
+// in_progress/in_review/done/canceled) and aborts the run on detection. We
+// do not attempt to break cycles automatically; an operator must edit the
+// tracker.
 
 import { extractFilesToModify } from "./lint.ts";
-import type { LinearClient } from "./linear.ts";
-
-const LINEAR_GRAPHQL_URL = "https://api.linear.app/graphql";
-
-export type ProjectIssueRaw = {
-    identifier: string;
-    title: string;
-    description: string;
-    stateName: string;
-    blockedBy: string[];
-};
+import type { CanonicalStatus, Issue } from "./tracker/types.ts";
 
 export type SnapshotTask = {
     id: string;
     title: string;
-    originalState: "Todo" | "Queued" | "In Review";
+    /** Canonical state at snapshot time. Only `queued`, `needs_human`,
+     *  and `in_review` ever appear here — anything else is filtered into
+     *  `preSatisfied` / `inProgress` / dropped before this struct is
+     *  built. */
+    originalState: Extract<CanonicalStatus, "queued" | "needs_human" | "in_review">;
     linear_blocked_by: string[];
     files_to_modify: string[];
 };
 
 export type Snapshot = {
     tasks: SnapshotTask[];
-    /** Identifiers that are Done at snapshot time — count as satisfied blockers. */
+    /** Identifiers that are `done` / `canceled` at snapshot time — count
+     *  as satisfied blockers. */
     preSatisfied: Set<string>;
-    /** Identifiers In Progress in a parallel session — surfaced to operator. */
+    /** Identifiers `in_progress` in a parallel session — surfaced to operator. */
     inProgress: Set<string>;
     /** Free-form warnings to log before the run starts. */
     warnings: string[];
@@ -61,18 +65,18 @@ export type BuildSnapshotResult =
     | { ok: true; snapshot: Snapshot }
     | { ok: false; cycle: string };
 
-const ACTIVE_TASK_STATES = new Set(["Todo", "Queued"]);
-const REVIEW_PENDING_STATE = "In Review";
-const PRE_SATISFIED_STATES = new Set(["Done", "Canceled"]);
-const PARALLEL_SESSION_STATE = "In Progress";
+const ACTIVE_TASK_STATES = new Set<CanonicalStatus>(["queued", "needs_human"]);
+const REVIEW_PENDING_STATE: CanonicalStatus = "in_review";
+const PRE_SATISFIED_STATES = new Set<CanonicalStatus>(["done", "canceled"]);
+const PARALLEL_SESSION_STATE: CanonicalStatus = "in_progress";
 
 /**
  * Pure builder over a fetched issue list. No I/O — caller fetches issues
- * (typically via fetchProjectIssues) and feeds them in. Returns either
- * `{ ok: true, snapshot }` or `{ ok: false, cycle }` when a cycle is
- * detected over the (Todo|Queued|In Progress|In Review|Done) subgraph.
+ * (typically via `TrackerProvider.listProjectIssues`) and feeds them in.
+ * Returns either `{ ok: true, snapshot }` or `{ ok: false, cycle }` when
+ * a cycle is detected over the active subgraph.
  */
-export function buildSnapshot(issues: ProjectIssueRaw[]): BuildSnapshotResult {
+export function buildSnapshot(issues: Issue[]): BuildSnapshotResult {
     const warnings: string[] = [];
     const preSatisfied = new Set<string>();
     const inProgress = new Set<string>();
@@ -81,15 +85,14 @@ export function buildSnapshot(issues: ProjectIssueRaw[]): BuildSnapshotResult {
 
     // First pass: classify each issue and collect known-node set.
     for (const issue of issues) {
-        const state = issue.stateName;
-        if (state === "Backlog") continue;
-        knownIds.add(issue.identifier);
+        const state = issue.status;
+        knownIds.add(issue.id);
         if (ACTIVE_TASK_STATES.has(state)) {
             tasks.push({
-                id: issue.identifier,
+                id: issue.id,
                 title: issue.title,
-                originalState: state as "Todo" | "Queued",
-                linear_blocked_by: [...issue.blockedBy],
+                originalState: state as "queued" | "needs_human",
+                linear_blocked_by: [...issue.blockers],
                 files_to_modify: extractFilesToModify(issue.description),
             });
             continue;
@@ -98,32 +101,34 @@ export function buildSnapshot(issues: ProjectIssueRaw[]): BuildSnapshotResult {
             // PR exists but hasn't been reviewed/merged yet — queue for review
             // only. Downstream tasks must wait until this reaches Done.
             tasks.push({
-                id: issue.identifier,
+                id: issue.id,
                 title: issue.title,
-                originalState: "In Review",
-                linear_blocked_by: [...issue.blockedBy],
+                originalState: "in_review",
+                linear_blocked_by: [...issue.blockers],
                 files_to_modify: extractFilesToModify(issue.description),
             });
             continue;
         }
         if (PRE_SATISFIED_STATES.has(state)) {
-            preSatisfied.add(issue.identifier);
+            preSatisfied.add(issue.id);
             continue;
         }
         if (state === PARALLEL_SESSION_STATE) {
-            inProgress.add(issue.identifier);
+            inProgress.add(issue.id);
             warnings.push(
-                `${issue.identifier} is In Progress (parallel session); skipping. Dependents in this run will not start until it completes manually.`,
+                `${issue.id} is in_progress (parallel session); skipping. Dependents in this run will not start until it completes manually.`,
             );
             continue;
         }
-        // Cancelled, Triage, etc. — silently skip.
+        // Any other canonical state would be unreachable today — the
+        // canonical model only defines the six handled above. Provider-
+        // filtered states (e.g. Linear "Backlog") never reach this loop.
     }
 
-    // Second pass: drop dangling blockers (issues that were Backlog or not
+    // Second pass: drop dangling blockers (issues that were unmapped or not
     // in the project at all). The scheduler can't act on a blocker we don't
     // know about, and silently dropping is friendlier than failing the run
-    // on a stale Linear relation pointing at a Backlog issue. Cycle
+    // on a stale tracker relation pointing at an out-of-scope issue. Cycle
     // detection runs only over edges that survive this filter.
     const droppedRefs = new Map<string, string[]>();
     for (const t of tasks) {
@@ -141,7 +146,7 @@ export function buildSnapshot(issues: ProjectIssueRaw[]): BuildSnapshotResult {
     }
     for (const [id, drops] of droppedRefs) {
         warnings.push(
-            `${id} declared blockers not present in this snapshot (Backlog or out-of-project): ${
+            `${id} declared blockers not present in this snapshot (out-of-project or unmapped state): ${
                 drops.join(", ")
             }; treating as satisfied.`,
         );
@@ -163,95 +168,6 @@ export function buildSnapshot(issues: ProjectIssueRaw[]): BuildSnapshotResult {
         ok: true,
         snapshot: { tasks, preSatisfied, inProgress, warnings },
     };
-}
-
-/**
- * Fetch all issues in a Linear project with the metadata snapshot needs:
- * identifier, title, description (for "Files to Modify" parsing), state
- * name (for skip rules), and the inverse-blocks relations (for the dep
- * graph). Pulls the first 50 issues — projects with more than 50 need
- * pagination, which v1 does not handle. The orchestrator is intended for
- * phase-sized projects (roughly ≤25 issues); first:50 scores ~5,600
- * complexity points vs. Linear's 10,000 budget (first:250 exceeded it).
- * Add pagination when a project legitimately exceeds this ceiling.
- */
-export async function fetchProjectIssues(
-    client: LinearClient,
-    projectId: string,
-): Promise<ProjectIssueRaw[]> {
-    const query = `
-        query ProjectSnapshot($projectId: String!) {
-            project(id: $projectId) {
-                issues(first: 50) {
-                    nodes {
-                        identifier
-                        title
-                        description
-                        state { name }
-                        inverseRelations {
-                            nodes {
-                                type
-                                issue { identifier }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    `;
-    type Response = {
-        project: {
-            issues: {
-                nodes: Array<{
-                    identifier: string;
-                    title: string;
-                    description: string | null;
-                    state: { name: string };
-                    inverseRelations: {
-                        nodes: Array<{
-                            type: string;
-                            issue: { identifier: string };
-                        }>;
-                    };
-                }>;
-            };
-        } | null;
-    };
-    const fetchImpl = client.fetch ?? fetch;
-    const res = await fetchImpl(LINEAR_GRAPHQL_URL, {
-        method: "POST",
-        headers: {
-            "Content-Type": "application/json",
-            "Authorization": client.token,
-        },
-        body: JSON.stringify({ query, variables: { projectId } }),
-    });
-    if (!res.ok) {
-        throw new Error(`Linear API HTTP ${res.status}: ${await res.text()}`);
-    }
-    const json = await res.json() as {
-        data?: Response;
-        errors?: Array<{ message: string }>;
-    };
-    if (json.errors && json.errors.length > 0) {
-        throw new Error(
-            `Linear GraphQL errors: ${
-                json.errors.map((e) => e.message).join("; ")
-            }`,
-        );
-    }
-    if (!json.data?.project) {
-        throw new Error(`Linear project not found: ${projectId}`);
-    }
-    return json.data.project.issues.nodes.map((n) => ({
-        identifier: n.identifier,
-        title: n.title,
-        description: n.description ?? "",
-        stateName: n.state.name,
-        blockedBy: n.inverseRelations.nodes
-            .filter((r) => r.type === "blocks")
-            .map((r) => r.issue.identifier),
-    }));
 }
 
 function detectCycle(adj: Map<string, string[]>): string | null {

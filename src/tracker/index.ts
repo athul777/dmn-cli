@@ -3,15 +3,13 @@
 // cli.ts and snapshot.ts have a single seam to call when picking up a
 // task.
 //
-// The concrete providers land in follow-up issues:
-//   * LinearTrackerProvider  — POR-201 (refactor of linear.ts)
-//   * LocalTrackerProvider   — POR-202 (file-backed local tracker)
-//
-// Until those land, the factory validates the discriminant and throws a
+// Linear is the only concrete provider today (POR-201). The local
+// file-backed provider lands in POR-202; until then the factory throws a
 // clear "not yet implemented" error so the seam is observable in tests
 // and consumers do not silently fall back to direct linear.ts calls.
 
 import type { DmnConfig } from "../config.ts";
+import { LinearTrackerProvider } from "./linear.ts";
 import {
     DEFAULT_LINEAR_STATUS_MAP,
     DEFAULT_LOCAL_STATUS_MAP,
@@ -41,13 +39,15 @@ export function loadTracker(
     switch (tc.type) {
         case "linear": {
             const statusMap: StatusMap = tc.statusMap ?? DEFAULT_LINEAR_STATUS_MAP;
-            // Concrete LinearTrackerProvider lands in POR-201. The seam
-            // is here so call sites can be migrated in one step then.
-            void statusMap;
-            void env.apiKey;
-            throw new Error(
-                "linear tracker provider is not yet implemented; see POR-201.",
-            );
+            if (!env.apiKey) {
+                throw new Error(
+                    "linear tracker provider requires an apiKey (set LINEAR_API_TOKEN or LINEAR_API_KEY).",
+                );
+            }
+            return new LinearTrackerProvider({
+                client: { token: env.apiKey },
+                statusMap,
+            });
         }
         case "local": {
             const statusMap: StatusMap = tc.statusMap ?? DEFAULT_LOCAL_STATUS_MAP;
@@ -81,3 +81,4 @@ export {
     DEFAULT_LINEAR_STATUS_MAP,
     DEFAULT_LOCAL_STATUS_MAP,
 } from "./types.ts";
+export { LinearTrackerProvider } from "./linear.ts";

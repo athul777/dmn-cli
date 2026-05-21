@@ -4,6 +4,7 @@ import {
     DEFAULT_LINEAR_STATUS_MAP,
     DEFAULT_LOCAL_STATUS_MAP,
     DEFAULT_TRACKER_TYPE,
+    LinearTrackerProvider,
     loadTracker,
 } from "./index.ts";
 import type { CanonicalStatus, StatusMap } from "./types.ts";
@@ -29,16 +30,22 @@ function baseConfig(overrides: Partial<DmnConfig> = {}): DmnConfig {
 describe("loadTracker", () => {
     test("defaults to linear when config.tracker is omitted", () => {
         expect(DEFAULT_TRACKER_TYPE).toBe("linear");
-        // The concrete LinearTrackerProvider lands in POR-201; until then
-        // the factory throws a clear "not yet implemented" error so the
-        // seam is observable.
-        expect(() => loadTracker(baseConfig())).toThrow(/POR-201/);
+        const tracker = loadTracker(baseConfig(), { apiKey: "lin_test" });
+        expect(tracker.type).toBe("linear");
+        expect(tracker).toBeInstanceOf(LinearTrackerProvider);
     });
 
-    test("throws the linear-not-implemented error when tracker.type is 'linear'", () => {
-        expect(() =>
-            loadTracker(baseConfig({ tracker: { type: "linear" } })),
-        ).toThrow(/linear tracker provider is not yet implemented/);
+    test("constructs LinearTrackerProvider when tracker.type is 'linear'", () => {
+        const tracker = loadTracker(
+            baseConfig({ tracker: { type: "linear" } }),
+            { apiKey: "lin_test" },
+        );
+        expect(tracker.type).toBe("linear");
+        expect(tracker).toBeInstanceOf(LinearTrackerProvider);
+    });
+
+    test("throws when the linear tracker is selected but no apiKey is provided", () => {
+        expect(() => loadTracker(baseConfig(), {})).toThrow(/apiKey/);
     });
 
     test("throws the local-not-implemented error when tracker.type is 'local'", () => {
@@ -59,13 +66,15 @@ describe("loadTracker", () => {
             needs_human: "Escalated",
             canceled: "Won't Do",
         };
-        // Still throws (no concrete provider yet), but the call must not
-        // reject the override before reaching the "not implemented" line.
-        expect(() =>
-            loadTracker(
-                baseConfig({ tracker: { type: "linear", statusMap: customMap } }),
-            ),
-        ).toThrow(/POR-201/);
+        const tracker = loadTracker(
+            baseConfig({ tracker: { type: "linear", statusMap: customMap } }),
+            { apiKey: "lin_test" },
+        ) as LinearTrackerProvider;
+        // The provider must honour the override on both directions of the
+        // canonical ↔ native translation table.
+        expect(tracker.toNativeStatus("queued")).toBe("To Do");
+        expect(tracker.toCanonicalStatus("Doing")).toBe("in_progress");
+        expect(tracker.toCanonicalStatus("Done")).toBe(null);
     });
 });
 
@@ -86,9 +95,9 @@ describe("status map defaults", () => {
     });
 
     test("DEFAULT_LINEAR_STATUS_MAP matches the literals snapshot.ts greps for today", () => {
-        // These four literals are the ones cli.ts / snapshot.ts hardcode
-        // today; the refactor in POR-201 must keep them as the defaults
-        // so existing teams need no config change.
+        // These four literals are the ones cli.ts / snapshot.ts hardcoded
+        // pre-POR-201; the defaults must keep them so existing teams
+        // continue to work without a config change.
         expect(DEFAULT_LINEAR_STATUS_MAP.queued).toBe("Queued");
         expect(DEFAULT_LINEAR_STATUS_MAP.in_review).toBe("In Review");
         expect(DEFAULT_LINEAR_STATUS_MAP.in_progress).toBe("In Progress");
