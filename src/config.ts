@@ -59,19 +59,32 @@ export type TrackerConfig =
 
 /** Executor selection — picks which agent CLI runs inside the container.
  *  Optional in DmnConfig; defaults to `{ type: "claude-code" }` so existing
- *  configs (and the dmn self-test config) continue to work unchanged. */
-export type ExecutorConfig = {
-    type: "claude-code";
-    /** Override the executor's default base image (e.g. when the project
-     *  ships a custom-built variant of `dmn-runner-base-claude`). */
-    imageName?: string;
-    /** Forwarded to the agent CLI inside the container. For claude-code,
-     *  this becomes `--model <id>`. */
-    model?: string;
-    /** Effort level forwarded to the agent CLI. For claude-code this
-     *  becomes `--effort <level>` (default: "max"). */
-    effort?: string;
-};
+ *  configs (and the dmn self-test config) continue to work unchanged.
+ *  `codex` (POR-210) is the second concrete executor — added as a proof
+ *  of concept so the abstraction stays honest. */
+export type ExecutorConfig =
+    | {
+        type: "claude-code";
+        /** Override the executor's default base image (e.g. when the project
+         *  ships a custom-built variant of `dmn-runner-base-claude`). */
+        imageName?: string;
+        /** Forwarded to the agent CLI inside the container. For claude-code,
+         *  this becomes `--model <id>`. */
+        model?: string;
+        /** Effort level forwarded to the agent CLI. For claude-code this
+         *  becomes `--effort <level>` (default: "max"). */
+        effort?: string;
+    }
+    | {
+        type: "codex";
+        /** Override the executor's default base image (e.g. when the project
+         *  ships a custom-built variant of `dmn-runner-base-codex`). */
+        imageName?: string;
+        /** Codex model id (e.g. `gpt-5`, whatever your account is entitled to). */
+        model?: string;
+        /** Effort/reasoning level forwarded to the Codex CLI. */
+        effort?: string;
+    };
 
 /**
  * VCS provider selection. GitHub is the only implemented backend today;
@@ -259,9 +272,9 @@ function validateConfig(
                 `dmn.config.ts at ${configPath}: 'executor' must be an object when present.`,
             );
         }
-        if (ex.type !== "claude-code") {
+        if (ex.type !== "claude-code" && ex.type !== "codex") {
             throw new Error(
-                `dmn.config.ts at ${configPath}: executor.type must be 'claude-code' (got ${JSON.stringify(ex.type)}).`,
+                `dmn.config.ts at ${configPath}: executor.type must be 'claude-code' or 'codex' (got ${JSON.stringify(ex.type)}).`,
             );
         }
     }

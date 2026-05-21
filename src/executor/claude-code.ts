@@ -7,11 +7,27 @@
 
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { AgentExecutor, ExecutorTaskArgs, ParseStatusArgs, RunResult } from "./types.ts";
+import type {
+    AgentExecutor,
+    ExecutorTaskArgs,
+    ParseStatusArgs,
+    RunResult,
+    TemplateManifestEntry,
+} from "./types.ts";
 import { classifyOutcome, readReviewVerdict, readStatus } from "../watcher.ts";
 
 export const CLAUDE_CODE_BASE_IMAGE = "dmn-runner-base-claude";
 export const CLAUDE_CODE_TEMPLATE_PACK = "claude-code";
+export const CLAUDE_CODE_TEMPLATE_MANIFEST: TemplateManifestEntry[] = [
+    {
+        src: "implement-container.template.md",
+        out: ".claude/commands/implement-container.md",
+    },
+    {
+        src: "review-container.template.md",
+        out: ".claude/commands/review-container.md",
+    },
+];
 
 export type ClaudeCodeExecutorOptions = {
     /** Base image to docker-run when the project hasn't supplied a custom
@@ -42,6 +58,9 @@ export function createClaudeCodeExecutor(
     return {
         imageName,
         templatePack: CLAUDE_CODE_TEMPLATE_PACK,
+        templateManifest(): TemplateManifestEntry[] {
+            return CLAUDE_CODE_TEMPLATE_MANIFEST;
+        },
         buildRunArgs(task: ExecutorTaskArgs): string[] {
             return buildClaudeDockerRunArgs(task, {
                 claudeOauthToken: opts.claudeOauthToken,

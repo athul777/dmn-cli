@@ -80,6 +80,20 @@ export type ParseStatusArgs = {
     taskType: "implement" | "review";
 };
 
+/**
+ * One file the executor's template pack renders into the consumer's repo
+ * at `dmn init` time. `src` is a filename inside
+ * `templates/agents/<templatePack>/`; `out` is a path relative to the
+ * consumer's repo root. Each executor owns this list because the
+ * destination differs by CLI convention — Claude Code reads
+ * `.claude/commands/<slug>.md`, Codex has no slash-command directory and
+ * reads a generic `.dmn/prompts/<slug>.md` instead.
+ */
+export type TemplateManifestEntry = {
+    src: string;
+    out: string;
+};
+
 export interface AgentExecutor {
     /** Default base image this executor is layered onto (informational —
      *  the actual image to run comes from `task.image`, which is typically
@@ -88,6 +102,11 @@ export interface AgentExecutor {
     /** Directory under `templates/agents/<name>/` that holds the slash-
      *  command / prompt templates for this executor's CLI. */
     readonly templatePack: string;
+    /** Files `dmn init` should render from this executor's template pack
+     *  into the consumer's repo. The list is executor-owned because the
+     *  destination paths follow per-CLI conventions (e.g. Claude Code's
+     *  `.claude/commands/`, Codex's `.dmn/prompts/`). */
+    templateManifest(): TemplateManifestEntry[];
     /** Build the full `docker run ...` argv for a single task. Pure
      *  function: no I/O, no side effects, just argv construction. */
     buildRunArgs(task: ExecutorTaskArgs): string[];

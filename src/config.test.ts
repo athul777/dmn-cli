@@ -160,6 +160,21 @@ describe("loadConfig", () => {
         expect(cfg.executor).toBeUndefined();
     });
 
+    test("accepts an explicit codex executor block", async () => {
+        await writeConfigFile(
+            VALID_LITERAL_CONFIG.replace(
+                `template: "render",`,
+                `template: "render",\n    executor: { type: "codex", model: "gpt-5", effort: "high" },`,
+            ),
+        );
+        const cfg = await loadConfig(tempDir);
+        expect(cfg.executor).toEqual({
+            type: "codex",
+            model: "gpt-5",
+            effort: "high",
+        });
+    });
+
     test("throws when executor.type is unknown", async () => {
         await writeConfigFile(
             VALID_LITERAL_CONFIG.replace(
@@ -168,7 +183,7 @@ describe("loadConfig", () => {
             ),
         );
         await expect(loadConfig(tempDir)).rejects.toThrow(
-            /executor\.type must be 'claude-code'/,
+            /executor\.type must be 'claude-code' or 'codex'/,
         );
     });
 

@@ -656,9 +656,16 @@ async function prepareRunContext(): Promise<RunContext | RunContextErr> {
         return { ok: false, exitCode: 1 };
     }
     const claudeOauthToken = process.env.CLAUDE_CODE_OAUTH_TOKEN;
-    if (!claudeOauthToken) {
+    const openaiApiKey = process.env.OPENAI_API_KEY;
+    const executorType = getConfig().executor?.type ?? "claude-code";
+    if (executorType === "claude-code" && !claudeOauthToken) {
         console.error(
             "warning: CLAUDE_CODE_OAUTH_TOKEN not set; falling back to the host's ~/.claude.json (mounted read-only and copied into place by the runner entrypoint). Long runs may fail on token refresh.",
+        );
+    }
+    if (executorType === "codex" && !openaiApiKey) {
+        console.error(
+            "warning: OPENAI_API_KEY not set; the codex runner container will fail to authenticate at start.",
         );
     }
     const linearApiKey = process.env.LINEAR_API_KEY ?? process.env.LINEAR_API_TOKEN;
@@ -683,6 +690,7 @@ async function prepareRunContext(): Promise<RunContext | RunContextErr> {
     const executor = createExecutor(getConfig(), {
         claudeOauthToken,
         claudeConfigFile: DEFAULT_CLAUDE_CONFIG_FILE,
+        openaiApiKey,
     });
     const vcs = createVcsProvider(getConfig().vcs ?? { type: "github" }, { cwd: repoRoot });
 
