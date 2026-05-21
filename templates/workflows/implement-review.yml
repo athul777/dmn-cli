@@ -19,6 +19,13 @@
 # behavior. POR-209 (AgentExecutor) and a future prompt-dispatch issue
 # turn these fields into real wiring.
 #
+# Skills (POR-208): each step declares which Skill records to attach via
+# `skills: [name1, name2]`. Each name is resolved against `.dmn/skills/`
+# (user override) then `templates/skills/` (bundled). The orchestrator
+# filters out any skill whose `env_required` deps are missing in the
+# spawn environment — so attaching `linear-server` here is a no-op when
+# the project uses the local tracker (no LINEAR_API_KEY set).
+#
 # Customising: copy this file into `<consumer-repo>/.dmn/workflows/`
 # and edit. The user copy takes precedence over this bundled one.
 
@@ -36,6 +43,9 @@ steps:
     success_criteria: status_file_ok
     outputs_to_next_step:
       - pr_number
+    skills:
+      - playwright
+      - linear-server
     retry_policy:
       max_strikes: 3
       max_transient_retries: 5
@@ -45,6 +55,9 @@ steps:
     prompt_template: review-container
     success_criteria: review_verdict_approved
     outputs_to_next_step: []
+    skills:
+      - playwright
+      - linear-server
     on_changes_needed:
       rerun_step: implement
       max_revisions: 3

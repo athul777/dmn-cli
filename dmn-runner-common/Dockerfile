@@ -22,9 +22,12 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 # Base OS deps + Node.js 22 + gh CLI in a single layer.
 # `jq` is included so the dispatcher can parse DMN_DEV_SERVERS_JSON.
+# `gettext-base` provides `envsubst`, used by the entrypoint to expand
+# env-var references inside skill MCP-server configs.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
         curl \
+        gettext-base \
         git \
         gnupg \
         jq \

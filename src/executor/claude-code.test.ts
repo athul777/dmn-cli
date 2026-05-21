@@ -22,6 +22,7 @@ const baseImplementArgs: ExecutorTaskArgs = {
     publishDevPort: true,
     statusFile: ".dmn-status.json",
     verdictFile: ".dmn-review-verdict",
+    skills: [],
 };
 
 const baseRunOpts = {
@@ -136,6 +137,28 @@ describe("buildClaudeDockerRunArgs — implement task", () => {
             baseRunOpts,
         );
         expect(cmd).toContain("LINEAR_API_KEY=lin_api_xxx");
+    });
+
+    test("forwards DMN_SKILLS_JSON as serialised JSON of the attached skills", () => {
+        const skills = [
+            {
+                name: "playwright",
+                description: "",
+                type: "mcp" as const,
+                env_required: [],
+                config: { command: "npx", args: ["-y", "@playwright/mcp@latest", "--headless"] },
+            },
+        ];
+        const cmd = buildClaudeDockerRunArgs(
+            { ...baseImplementArgs, skills },
+            baseRunOpts,
+        );
+        expect(cmd).toContain(`DMN_SKILLS_JSON=${JSON.stringify(skills)}`);
+    });
+
+    test("forwards DMN_SKILLS_JSON=[] when no skills are attached", () => {
+        const cmd = buildClaudeDockerRunArgs(baseImplementArgs, baseRunOpts);
+        expect(cmd).toContain("DMN_SKILLS_JSON=[]");
     });
 
     test("forwards CLAUDE_EFFORT when set on the executor opts", () => {

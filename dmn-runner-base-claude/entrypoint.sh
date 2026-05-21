@@ -21,30 +21,30 @@ if [ -f /tmp/claude-host-config.json ]; then
     cp /tmp/claude-host-config.json /home/dmn/.claude.json
 fi
 
-# Generate MCP config with Linear API key header when available so the
-# Linear MCP server authenticates via Bearer token instead of browser OAuth
-# (OAuth is unusable in headless containers — the redirect hits localhost
-# inside the container and Claude Code hangs waiting for the callback).
+# Generate the MCP config dynamically from DMN_SKILLS_JSON. The
+# orchestrator (spawner.ts) resolves the workflow step's `skills:` list
+# into full Skill records, drops any whose env_required deps are absent,
+# and passes the remaining array as JSON in this env var. Each record's
+# `config` block becomes the value under `mcpServers[skill.name]`.
+#
+# `envsubst` expands `$VAR` / `${VAR}` references embedded in skill
+# configs (e.g., `"Authorization": "Bearer ${LINEAR_API_KEY}"`) using
+# the container's environment, so secrets never leave the orchestrator's
+# process via argv. Skills that don't reference any env vars pass through
+# envsubst unchanged.
+#
+# Fallback: if DMN_SKILLS_JSON is empty or unset (ad-hoc `docker run`
+# invocations, legacy callers), use the static bundled config so the
+# image still works for manual testing.
 MCP_CONFIG="/etc/dmn-runner/mcp-config.json"
-if [ -n "${LINEAR_API_KEY:-}" ]; then
+if [ -n "${DMN_SKILLS_JSON:-}" ]; then
     MCP_CONFIG="/tmp/mcp-config.json"
-    cat > "$MCP_CONFIG" <<MCPEOF
-{
-  "mcpServers": {
-    "playwright": {
-      "command": "npx",
-      "args": ["-y", "@playwright/mcp@latest", "--headless"]
-    },
-    "linear-server": {
-      "type": "http",
-      "url": "https://mcp.linear.app/mcp",
-      "headers": {
-        "Authorization": "Bearer ${LINEAR_API_KEY}"
-      }
-    }
-  }
-}
-MCPEOF
+    # `add` over an empty list yields null, so special-case [] to an
+    # empty mcpServers object — the orchestrator may legitimately attach
+    # zero skills to a docs-only step.
+    echo "$DMN_SKILLS_JSON" \
+        | jq 'if length == 0 then { mcpServers: {} } else { mcpServers: (map({ (.name): .config }) | add) } end' \
+        | envsubst > "$MCP_CONFIG"
 fi
 
 # Shared dispatcher: declares STATUS_FILE/VERDICT_FILE/TASK_TYPE/IDs and

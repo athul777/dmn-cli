@@ -113,6 +113,28 @@ function validateWorkflow(raw: unknown): ParseResult {
             }
         }
 
+        // `skills` is optional. Default it to [] on the validated object so
+        // downstream consumers (workflow executor, spawner) don't have to
+        // null-check every access. Validate as a flat list of non-empty
+        // strings — the actual lookup against `.dmn/skills/` happens later
+        // in the skills loader, not here, so a typo'd skill name parses
+        // cleanly and surfaces at spawn time with a path-aware error.
+        if (s.skills === undefined) {
+            s.skills = [];
+        } else if (!Array.isArray(s.skills)) {
+            errors.push({ path: `${path}.skills`, message: "must be an array of strings" });
+        } else {
+            for (let j = 0; j < s.skills.length; j++) {
+                const v = s.skills[j];
+                if (typeof v !== "string" || v.length === 0) {
+                    errors.push({
+                        path: `${path}.skills[${j}]`,
+                        message: "must be a non-empty string",
+                    });
+                }
+            }
+        }
+
         const rp = s.retry_policy as Record<string, unknown> | undefined;
         if (!rp || typeof rp !== "object" || Array.isArray(rp)) {
             errors.push({ path: `${path}.retry_policy`, message: "must be a mapping object" });

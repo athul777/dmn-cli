@@ -109,6 +109,11 @@ export function buildClaudeDockerRunArgs(
         DMN_STATUS_FILE: task.statusFile,
         DMN_VERDICT_FILE: task.verdictFile,
         DMN_DEV_SERVERS_JSON: JSON.stringify(task.devServers),
+        // Skill records the entrypoint expands into mcp-config.json. An
+        // empty array is forwarded explicitly so the entrypoint can tell
+        // "no skills configured" apart from "ad-hoc docker run" and pick
+        // the right MCP-config source.
+        DMN_SKILLS_JSON: JSON.stringify(task.skills),
         GH_TOKEN: task.ghToken,
     };
     if (task.taskType === "implement") {
