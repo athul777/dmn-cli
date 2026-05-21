@@ -58,7 +58,7 @@ fetch the diff, and submit a review verdict — all over the protocol.
 | `dmn_start_task`    | Kick off the configured workflow against an issue in the background. Returns a `run_id`. Refuses to start a second run for an issue with one already in flight.                                                |
 | `dmn_get_run`       | Return the current state of a run (`running`, `paused`, `awaiting_review`, `done`, `failed`). Includes started/ended timestamps, `pr_number`, and failure details when applicable.                              |
 | `dmn_list_runs`     | List every run the server has recorded. Optional filters: `linear_id`, `status`.                                                                                                                                |
-| `dmn_get_logs`      | Return the combined stdout/stderr captured for a run. Supply `since`/`until` byte offsets to page through large logs.                                                                                            |
+| `dmn_get_logs`      | Return the combined stdout/stderr captured for a run. Supply `since`/`until` byte offsets to page through large logs. `follow` is reserved for the streaming variant but currently a no-op — poll with an advancing `since` cursor until subscription streaming lands. |
 | `dmn_halt_task`     | Set the halt sentinel for a running task. The workflow executor's `externalKill` polls this; the task transitions to `paused` at the next checkpoint.                                                            |
 | `dmn_resume_task`   | Clear the halt sentinel and re-launch the workflow. Refuses to resume a run that is currently running or has already terminated.                                                                                  |
 | `dmn_get_pr`        | Look up the PR opened for an issue. Tries the branch first, then falls back to a title search by issue id. Returns `null` when none exists.                                                                       |
@@ -225,6 +225,10 @@ look up a sibling ticket's acceptance criteria).
 * Live log streaming via MCP resource subscriptions. `dmn_get_logs` and
   `dmn://runs/{run_id}/logs` return the buffer at read time today; the
   SDK's streaming notifications over stdio land in a follow-up.
+  `dmn_get_logs` already accepts a `follow?: boolean` arg for
+  forward-compatibility with that variant, but the flag is currently a
+  no-op — clients should poll with `since` advancing past the previous
+  response's length.
 * Cross-machine orchestration. The host-side server stays single-machine
   (it shells out to the local docker / git tooling); a future
   remote-broker provider can layer on top without changing the tool

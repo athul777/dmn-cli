@@ -19,7 +19,7 @@
 
 import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
-import type { Pr, PrReview, ReviewComment, ReviewVerdict, VcsProvider } from "../vcs/types.ts";
+import type { Pr, ReviewComment, ReviewVerdict, VcsProvider } from "../vcs/types.ts";
 import {
     type McpRunStatus,
     type RunFailure,
@@ -234,9 +234,12 @@ export function registerOrchestrationTools(
         "dmn_get_logs",
         {
             description:
-                "Return the agent's combined stdout/stderr captured for a run. Defaults to the whole buffer; supply `since`/`until` byte offsets to page through a large log. Once MCP streaming is wired up, the same handler will stream chunks as the workflow writes them.",
+                "Return the agent's combined stdout/stderr captured for a run. Defaults to the whole buffer; supply `since`/`until` byte offsets to page through a large log. The `follow` flag is accepted for forward-compatibility with the streaming variant but is currently a no-op — clients should poll dmn_get_logs with an advancing `since` cursor until MCP resource-subscription streaming lands.",
             inputSchema: {
                 run_id: z.string().describe("Run identifier returned by dmn_start_task."),
+                follow: z.boolean().optional().describe(
+                    "Reserved for live streaming via MCP resource subscriptions. Accepted but currently ignored — the handler still returns the buffer slice at read time. Clients should poll with `since` advancing past the returned length.",
+                ),
                 since: z.number().int().nonnegative().optional().describe(
                     "Start byte offset (0-based). Defaults to 0.",
                 ),
@@ -496,21 +499,3 @@ export function registerOrchestrationTools(
 
     return server;
 }
-
-/** Helper used by tests + the production runner stub to fold the
- *  workflow's typed result into the MCP-side completion shape. */
-export function workflowCompletionToRun(
-    outcome:
-        | { result: "ok"; pr_number?: number }
-        | { result: "needs_human"; failure: RunFailure },
-): RunCompletion {
-    if (outcome.result === "ok") {
-        return { status: "done", pr_number: outcome.pr_number ?? null };
-    }
-    if (outcome.failure.kind === "halted") {
-        return { status: "paused", failure: outcome.failure };
-    }
-    return { status: "failed", failure: outcome.failure };
-}
-
-export type { PrReview };
