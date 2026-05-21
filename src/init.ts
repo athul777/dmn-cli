@@ -15,11 +15,6 @@ type Argv = {
     flags: Set<string>;
 };
 
-const IMPLEMENT_TEMPLATE_FILE = "implement-container.template.md";
-const REVIEW_TEMPLATE_FILE = "review-container.template.md";
-const IMPLEMENT_OUTPUT_REL = ".claude/commands/implement-container.md";
-const REVIEW_OUTPUT_REL = ".claude/commands/review-container.md";
-
 function templatePackDir(templatePack: string): string {
     // Per-executor template packs ship inside the dmn package at
     // <package>/templates/agents/<templatePack>/. import.meta.dir resolves
@@ -138,16 +133,14 @@ export async function init(
     const executor = createExecutor(config);
     const tDir = templatePackDir(executor.templatePack);
 
-    const items: Array<{ src: string; out: string }> = [
-        {
-            src: join(tDir, IMPLEMENT_TEMPLATE_FILE),
-            out: join(cwd, IMPLEMENT_OUTPUT_REL),
-        },
-        {
-            src: join(tDir, REVIEW_TEMPLATE_FILE),
-            out: join(cwd, REVIEW_OUTPUT_REL),
-        },
-    ];
+    // The manifest is executor-owned because the per-CLI output paths
+    // differ — Claude Code reads `.claude/commands/`, Codex has no
+    // equivalent and uses a generic `.dmn/prompts/` directory the
+    // codex entrypoint script reads.
+    const items = executor.templateManifest().map((m) => ({
+        src: join(tDir, m.src),
+        out: join(cwd, m.out),
+    }));
 
     for (const { src, out } of items) {
         const template = await fs.readFile(src, "utf-8");

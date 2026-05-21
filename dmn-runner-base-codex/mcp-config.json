@@ -1,0 +1,13 @@
+{
+    "_note": "Codex does not consume this file directly — its MCP config lives in ~/.codex/config.toml, which the entrypoint generates from this template at container start (folding in LINEAR_API_KEY when present). This JSON exists so the file layout matches dmn-runner-base-claude/ and any tooling that diffs the two base images can see the intent side by side.",
+    "mcpServers": {
+        "playwright": {
+            "command": "npx",
+            "args": ["-y", "@playwright/mcp@latest", "--headless"]
+        },
+        "linear-server": {
+            "type": "http",
+            "url": "https://mcp.linear.app/mcp"
+        }
+    }
+}

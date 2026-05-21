@@ -15,6 +15,9 @@ function mockExecutor(captured: { args?: ExecutorTaskArgs }): AgentExecutor {
     return {
         imageName: "mock-image",
         templatePack: "mock",
+        templateManifest() {
+            return [];
+        },
         buildRunArgs(task: ExecutorTaskArgs): string[] {
             captured.args = task;
             return ["docker", "run", "--rm", task.image];

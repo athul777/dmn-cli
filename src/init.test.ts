@@ -300,6 +300,47 @@ describe("init", () => {
         expect(await exists(join(tempDir, ".claude"))).toBe(false);
     });
 
+    test("codex executor renders prompts into .dmn/prompts/, not .claude/commands/", async () => {
+        const codexConfigBody = `
+const config = {
+    projectName: "plexx",
+    linearTeamKey: "PLX",
+    runnerImage: "plexx-runner",
+    labelPrefix: "plexx",
+    baseBranch: { source: "literal", value: "main" },
+    commitFormat: "<type>: {{ID}} <description>",
+    prTitleFormat: "{{ID}}: <title>",
+    prBodyPrefix: "Closes {{ID}}",
+    testCmd: "bun test",
+    lintCmd: "bun run check",
+    devServers: [],
+    template: "render",
+    executor: { type: "codex" },
+};
+export default config;
+`;
+        await writeConfig(tempDir, codexConfigBody);
+        const code = await init(emptyArgv(), tempDir);
+        expect(code).toBe(0);
+
+        // Codex output paths
+        expect(await exists(join(tempDir, ".dmn/prompts/implement.md"))).toBe(true);
+        expect(await exists(join(tempDir, ".dmn/prompts/review.md"))).toBe(true);
+        // Claude output paths should not be created when executor is codex
+        expect(await exists(join(tempDir, ".claude/commands/implement-container.md"))).toBe(false);
+        expect(await exists(join(tempDir, ".claude/commands/review-container.md"))).toBe(false);
+
+        const implement = await fs.readFile(
+            join(tempDir, ".dmn/prompts/implement.md"),
+            "utf-8",
+        );
+        // The {{...}} placeholders should have been substituted at init time
+        // but the ${TASK_IDENTIFIER} bash-style placeholder must survive
+        // because the runner entrypoint substitutes it at container start.
+        expect(implement).not.toContain("{{");
+        expect(implement).toContain("${TASK_IDENTIFIER}");
+    });
+
     test("missing dmn.config.ts returns 1 with a pointer to the example template", async () => {
         const errors: string[] = [];
         const origError = console.error;

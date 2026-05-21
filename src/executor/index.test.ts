@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { DmnConfig } from "../config.ts";
 import { CLAUDE_CODE_BASE_IMAGE } from "./claude-code.ts";
+import { CODEX_BASE_IMAGE } from "./codex.ts";
 import { createExecutor } from "./index.ts";
 
 function baseConfig(overrides: Partial<DmnConfig> = {}): DmnConfig {
@@ -64,6 +65,73 @@ describe("createExecutor", () => {
             verdictFile: ".dmn-review-verdict",
         });
         expect(cmd).toContain("CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat-xxx");
+    });
+
+    test("dispatches to codex when type='codex'", () => {
+        const ex = createExecutor(
+            baseConfig({ executor: { type: "codex" } }),
+        );
+        expect(ex.imageName).toBe(CODEX_BASE_IMAGE);
+        expect(ex.templatePack).toBe("codex");
+    });
+
+    test("codex executor honours imageName override", () => {
+        const ex = createExecutor(
+            baseConfig({
+                executor: { type: "codex", imageName: "custom-codex" },
+            }),
+        );
+        expect(ex.imageName).toBe("custom-codex");
+    });
+
+    test("threads openaiApiKey from env into the codex executor", () => {
+        const ex = createExecutor(
+            baseConfig({ executor: { type: "codex" } }),
+            { openaiApiKey: "sk-openai-xxx" },
+        );
+        const cmd = ex.buildRunArgs({
+            image: "test-runner",
+            taskType: "implement",
+            linearId: "TST-1",
+            ghToken: "gh_xxx",
+            bunCacheDir: "/cache",
+            worktreeDir: "/w",
+            repoRoot: "/r",
+            containerName: "c",
+            devServers: [],
+            publishDevPort: false,
+            statusFile: ".dmn-status.json",
+            verdictFile: ".dmn-review-verdict",
+        });
+        expect(cmd).toContain("OPENAI_API_KEY=sk-openai-xxx");
+    });
+
+    test("threads codex executor.effort and executor.model through to env vars", () => {
+        const ex = createExecutor(
+            baseConfig({
+                executor: {
+                    type: "codex",
+                    effort: "medium",
+                    model: "gpt-5",
+                },
+            }),
+        );
+        const cmd = ex.buildRunArgs({
+            image: "test-runner",
+            taskType: "implement",
+            linearId: "TST-1",
+            ghToken: "gh_xxx",
+            bunCacheDir: "/cache",
+            worktreeDir: "/w",
+            repoRoot: "/r",
+            containerName: "c",
+            devServers: [],
+            publishDevPort: false,
+            statusFile: ".dmn-status.json",
+            verdictFile: ".dmn-review-verdict",
+        });
+        expect(cmd).toContain("CODEX_EFFORT=medium");
+        expect(cmd).toContain("CODEX_MODEL=gpt-5");
     });
 
     test("threads executor.effort and executor.model through to env vars", () => {
