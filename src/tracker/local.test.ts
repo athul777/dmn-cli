@@ -284,7 +284,7 @@ describe("LocalTrackerProvider — local-specific surface", () => {
             "v0.2",
         ]);
         expect((await tracker.getProject("core")).name).toBe("dmn core");
-        expect((await tracker.getMilestone("v0.2")).target_date).toBe(
+        expect((await tracker.getMilestone("v0.2")).targetDate).toBe(
             "2026-06-15",
         );
     });

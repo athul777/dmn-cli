@@ -21,15 +21,25 @@
 // `dmn.config.ts → tracker.statusMap`.
 
 import { LocalStore } from "./local/store.ts";
-import type { Issue as LocalIssue, Milestone, Project } from "./local/types.ts";
+import type {
+    Issue as LocalIssue,
+    Milestone as LocalMilestone,
+    Project as LocalProject,
+} from "./local/types.ts";
 import {
     DEFAULT_LOCAL_STATUS_MAP,
     type CanonicalStatus,
     type CreateIssueInput,
+    type CreateMilestoneInput,
+    type CreateProjectInput,
     type Issue,
+    type Milestone,
+    type Project,
     type StatusMap,
     type TrackerProvider,
     type UpdateIssuePatch,
+    type UpdateMilestonePatch,
+    type UpdateProjectPatch,
 } from "./types.ts";
 
 /** Default author for orchestrator-posted comments. The local tracker
@@ -174,28 +184,72 @@ export class LocalTrackerProvider implements TrackerProvider {
         return toCanonicalIssue(updated);
     }
 
-    // ─── local-specific surface ────────────────────────────────────────
-    // The canonical TrackerProvider has no project/milestone enumeration
-    // hooks; Linear-side equivalents live behind the Linear API and have
-    // not been threaded through. The methods below are concrete on the
-    // class so future tools (a `dmn project list` subcommand, an MCP
-    // `dmn_list_projects` tool) can narrow on `tracker instanceof
-    // LocalTrackerProvider` and call them directly.
+    // ─── projects ──────────────────────────────────────────────────────
 
-    listProjects(): Promise<Project[]> {
-        return this.store.listProjects();
+    async listProjects(): Promise<Project[]> {
+        const locals = await this.store.listProjects();
+        return locals.map(toCanonicalProject);
     }
 
-    getProject(id: string): Promise<Project> {
-        return this.store.getProject(id);
+    async getProject(id: string): Promise<Project> {
+        return toCanonicalProject(await this.store.getProject(id));
     }
 
-    listMilestones(): Promise<Milestone[]> {
-        return this.store.listMilestones();
+    async createProject(input: CreateProjectInput): Promise<Project> {
+        const created = await this.store.createProject({
+            id: input.id,
+            name: input.name,
+            description: input.description,
+        });
+        return toCanonicalProject(created);
     }
 
-    getMilestone(id: string): Promise<Milestone> {
-        return this.store.getMilestone(id);
+    async updateProject(id: string, patch: UpdateProjectPatch): Promise<Project> {
+        const updated = await this.store.updateProject(id, {
+            name: patch.name,
+            description: patch.description,
+        });
+        return toCanonicalProject(updated);
+    }
+
+    async archiveProject(id: string): Promise<Project> {
+        return toCanonicalProject(await this.store.archiveProject(id));
+    }
+
+    // ─── milestones ────────────────────────────────────────────────────
+
+    async listMilestones(): Promise<Milestone[]> {
+        const locals = await this.store.listMilestones();
+        return locals.map(toCanonicalMilestone);
+    }
+
+    async getMilestone(id: string): Promise<Milestone> {
+        return toCanonicalMilestone(await this.store.getMilestone(id));
+    }
+
+    async createMilestone(input: CreateMilestoneInput): Promise<Milestone> {
+        const created = await this.store.createMilestone({
+            id: input.id,
+            name: input.name,
+            project: input.project,
+            target_date: input.target_date,
+            description: input.description,
+        });
+        return toCanonicalMilestone(created);
+    }
+
+    async updateMilestone(id: string, patch: UpdateMilestonePatch): Promise<Milestone> {
+        const updated = await this.store.updateMilestone(id, {
+            name: patch.name,
+            project: patch.project,
+            target_date: patch.target_date,
+            description: patch.description,
+        });
+        return toCanonicalMilestone(updated);
+    }
+
+    async completeMilestone(id: string): Promise<Milestone> {
+        return toCanonicalMilestone(await this.store.completeMilestone(id));
     }
 
     /** Canonical → native translation. The local tracker stores statuses
@@ -245,4 +299,27 @@ function buildBody(title: string, description: string): string {
     const desc = description.trim();
     if (desc === "") return `\n\n# ${title}\n`;
     return `\n\n# ${title}\n\n${desc}\n`;
+}
+
+function toCanonicalProject(local: LocalProject): Project {
+    const out: Project = {
+        id: local.id,
+        name: local.name,
+        createdAt: local.created_at,
+        archivedAt: local.archived_at ?? null,
+    };
+    if (local.description !== undefined) out.description = local.description;
+    return out;
+}
+
+function toCanonicalMilestone(local: LocalMilestone): Milestone {
+    const out: Milestone = {
+        id: local.id,
+        name: local.name,
+        project: local.project,
+        targetDate: local.target_date ?? null,
+        completedAt: local.completed_at ?? null,
+    };
+    if (local.description !== undefined) out.description = local.description;
+    return out;
 }

@@ -16,12 +16,14 @@ import {
 import { createExecutor } from "./executor/index.ts";
 import type { AgentExecutor } from "./executor/types.ts";
 import { issueCmd as runIssueCmd } from "./issue.ts";
+import { milestoneCmd as runMilestoneCmd } from "./milestone.ts";
 import {
     branchCmd as runBranchCmd,
     diffCmd as runDiffCmd,
     type PrSpawn,
     prCmd as runPrCmd,
 } from "./pr.ts";
+import { projectCmd as runProjectCmd } from "./project.ts";
 import { buildSnapshot, type Snapshot } from "./snapshot.ts";
 import { loadTracker } from "./tracker/index.ts";
 import { LinearTrackerProvider } from "./tracker/linear.ts";
@@ -106,6 +108,8 @@ Usage:
   dmn skill validate <path>
   dmn mcp serve
   dmn issue <new|list|show|edit|update|transition|comment> ...
+  dmn project <new|list|show|edit|archive> ...
+  dmn milestone <new|list|show|edit|complete> ...
   dmn pr <show|open|review|comment|merge> ...
   dmn diff <issueId> [--json]
   dmn branch <issueId> [--json]
@@ -1999,6 +2003,51 @@ async function issueCmd(_argv: Argv): Promise<number> {
 }
 
 /**
+ * `dmn project …` — companion to `dmn issue`. Resolves config + tracker,
+ * then forwards `process.argv.slice(3)` (everything after the "project"
+ * subcommand) to the inner dispatcher in `src/project.ts`.
+ */
+async function projectCmd(_argv: Argv): Promise<number> {
+    const config = getConfig();
+    let tracker: TrackerProvider;
+    try {
+        tracker = loadTracker(config, {
+            apiKey: resolveLinearToken(),
+            repoRoot: process.cwd(),
+        });
+    } catch (e) {
+        console.error(`error: ${(e as Error).message}`);
+        return 1;
+    }
+    return runProjectCmd(process.argv.slice(3), tracker, {
+        out: (s) => console.log(s),
+        err: (s) => console.error(s),
+    });
+}
+
+/**
+ * `dmn milestone …` — companion to `dmn project`. Same shape as
+ * `projectCmd` — only the inner dispatcher differs.
+ */
+async function milestoneCmd(_argv: Argv): Promise<number> {
+    const config = getConfig();
+    let tracker: TrackerProvider;
+    try {
+        tracker = loadTracker(config, {
+            apiKey: resolveLinearToken(),
+            repoRoot: process.cwd(),
+        });
+    } catch (e) {
+        console.error(`error: ${(e as Error).message}`);
+        return 1;
+    }
+    return runMilestoneCmd(process.argv.slice(3), tracker, {
+        out: (s) => console.log(s),
+        err: (s) => console.error(s),
+    });
+}
+
+/**
  * Shared dependency-builder for the `pr`, `diff`, and `branch` subcommands.
  * Same pattern as `issueCmd`: resolve config → tracker + vcs → forward the
  * untouched args. Lives here (not in pr.ts) so the wire-up to `process.argv`
@@ -2095,6 +2144,8 @@ const subcommands = {
     "skill": skillCmd,
     "mcp": mcpCmd,
     "issue": issueCmd,
+    "project": projectCmd,
+    "milestone": milestoneCmd,
     "pr": prCmd,
     "diff": diffCmd,
     "branch": branchCmd,

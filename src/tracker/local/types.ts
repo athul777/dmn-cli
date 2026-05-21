@@ -72,9 +72,18 @@ export type Project = {
     name: string;
     description?: string;
     created_at: string;
+    /** ISO-8601 timestamp set by `dmn project archive`. Omitted from the
+     *  on-disk YAML when the project is still active. */
+    archived_at?: string;
 };
 
-export const PROJECT_FIELD_ORDER = ["id", "name", "description", "created_at"] as const;
+export const PROJECT_FIELD_ORDER = [
+    "id",
+    "name",
+    "description",
+    "created_at",
+    "archived_at",
+] as const;
 
 export type Milestone = {
     id: string;
@@ -83,6 +92,9 @@ export type Milestone = {
     /** YYYY-MM-DD, optional. */
     target_date?: string;
     description?: string;
+    /** ISO-8601 timestamp set by `dmn milestone complete`. Omitted from
+     *  the on-disk YAML when the milestone is still open. */
+    completed_at?: string;
 };
 
 export const MILESTONE_FIELD_ORDER = [
@@ -91,6 +103,7 @@ export const MILESTONE_FIELD_ORDER = [
     "project",
     "target_date",
     "description",
+    "completed_at",
 ] as const;
 
 /** Per-step retry policy on a workflow step. Mirrors `RetryPolicy` from
