@@ -18,6 +18,7 @@ import type { AgentExecutor } from "./executor/types.ts";
 import { issueCmd as runIssueCmd } from "./issue.ts";
 import { milestoneCmd as runMilestoneCmd } from "./milestone.ts";
 import { runBoard } from "./board/index.ts";
+import { runWatch } from "./watch/index.ts";
 import {
     branchCmd as runBranchCmd,
     diffCmd as runDiffCmd,
@@ -112,6 +113,7 @@ Usage:
   dmn project <new|list|show|edit|archive> ...
   dmn milestone <new|list|show|edit|complete> ...
   dmn board [--project <id>] [--interval <ms>]
+  dmn watch [--recent]
   dmn pr <show|open|review|comment|merge> ...
   dmn diff <issueId> [--json]
   dmn branch <issueId> [--json]
@@ -2136,6 +2138,23 @@ async function boardCmd(_argv: Argv): Promise<number> {
     );
 }
 
+/**
+ * `dmn watch` — live multi-agent run dashboard. Mounts the Ink TUI from
+ * `src/watch/`. Arg parsing is delegated; this wrapper exists so the
+ * subcommand map stays in cli.ts.
+ */
+async function watchCmd(_argv: Argv): Promise<number> {
+    const args = process.argv.slice(3);
+    return runWatch(
+        args,
+        {
+            out: (s) => console.log(s),
+            err: (s) => console.error(s),
+        },
+        { repoRoot: process.cwd() },
+    );
+}
+
 /** `dmn diff <id>` — show the diff between base branch and issue branch. */
 async function diffCmd(_argv: Argv): Promise<number> {
     let deps;
@@ -2173,6 +2192,7 @@ const subcommands = {
     "project": projectCmd,
     "milestone": milestoneCmd,
     "board": boardCmd,
+    "watch": watchCmd,
     "pr": prCmd,
     "diff": diffCmd,
     "branch": branchCmd,
