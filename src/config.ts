@@ -40,11 +40,6 @@ export type BaseBranchConfig =
     | { source: "literal"; value: string }
     | { source: "claude-md-phase-branch" };
 
-export type BrowserVerificationConfig = {
-    enabled: boolean;
-    triggerGlobs: string[];
-};
-
 /** Tracker selection — picks which issue tracker the orchestrator reads
  *  from and writes to. Optional in DmnConfig; defaults to
  *  `{ type: "linear" }` so existing Linear-backed projects continue to
@@ -132,8 +127,6 @@ export type DmnConfig = {
     lintCmd: string;
 
     devServers: DevServerConfig[];
-
-    browserVerification?: BrowserVerificationConfig;
 
     /** Controls `dmn init` behaviour (consumed by a later issue). */
     template: "render" | "opt-out";

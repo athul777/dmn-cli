@@ -19,8 +19,8 @@ implementation, so what's here doubled as the abstraction itself.
   `~/.claude.json` is mounted read-only at
   `/tmp/claude-host-config.json` and copied into place by the
   entrypoint so Claude has a writable config for token refresh.
-- **MCP servers:** Playwright (always) + Linear (when
-  `LINEAR_API_KEY` is set). Config rendered into
+- **MCP servers:** Linear (when `LINEAR_API_KEY` is set) and any skills
+  attached to the workflow step. Config rendered into
   `/tmp/mcp-config.json` and passed via `--mcp-config`.
 - **Effort/model:** `CLAUDE_EFFORT` (default `max`), `CLAUDE_MODEL`
   (default `claude-opus-4-7`).

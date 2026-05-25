@@ -37,10 +37,6 @@ const PLEXX_CONFIG: DmnConfig = {
     testCmd: "bun test",
     lintCmd: "bun run check",
     devServers: [{ url: "http://localhost:5173/", startCmd: "bun run dev" }],
-    browserVerification: {
-        enabled: true,
-        triggerGlobs: ["**/*.tsx", "**/*.css"],
-    },
     template: "render",
     vcs: { type: "github" },
 };
@@ -60,7 +56,6 @@ const config = {
     testCmd: "bun test",
     lintCmd: "bun run check",
     devServers: [{ url: "http://localhost:5173/", startCmd: "bun run dev" }],
-    browserVerification: { enabled: true, triggerGlobs: ["**/*.tsx", "**/*.css"] },
     template: "render",
 };
 export default config;
@@ -124,12 +119,8 @@ describe("renderTemplate", () => {
         expect(out).toContain("<type>: PLX-XX <description>"); // commitFormat
         expect(out).toContain("PLX-XX: <title>"); // prTitleFormat
         expect(out).toContain("Closes PLX-XX"); // prBodyPrefix
-        expect(out).toContain("`bun test`"); // testCmd inside the browser block
         expect(out).toContain("origin/main"); // baseBranch literal in worktree-add wording
         expect(out).toContain('-f base="main"'); // baseBranch literal in REST PR call
-        expect(out).toContain("http://localhost:5173/"); // dev server url
-        expect(out).toContain("- **/*.tsx"); // trigger glob bullet
-        expect(out).toContain("- **/*.css");
 
         // No orphans, no Mandala leftovers
         expect(out).not.toContain("{{");
@@ -147,42 +138,6 @@ describe("renderTemplate", () => {
         expect(out).toContain("bun test"); // testCmd
         expect(out).toContain("bun run check"); // lintCmd
         expect(out).not.toContain("{{");
-    });
-
-    test("keeps the browser-verification block when enabled (delimiters stripped)", () => {
-        const template =
-            `Before\n\n<!-- BEGIN BROWSER_VERIFICATION -->\nInside the block\n<!-- END BROWSER_VERIFICATION -->\nAfter\n`;
-        const out = renderTemplate(template, PLEXX_CONFIG);
-        expect(out).toContain("Inside the block");
-        expect(out).not.toContain("<!-- BEGIN BROWSER_VERIFICATION -->");
-        expect(out).not.toContain("<!-- END BROWSER_VERIFICATION -->");
-    });
-
-    test("drops the browser-verification block when disabled", () => {
-        const template =
-            `Before\n\n<!-- BEGIN BROWSER_VERIFICATION -->\nInside the block\n<!-- END BROWSER_VERIFICATION -->\nAfter\n`;
-        const config: DmnConfig = {
-            ...PLEXX_CONFIG,
-            browserVerification: { enabled: false, triggerGlobs: [] },
-        };
-        const out = renderTemplate(template, config);
-        expect(out).not.toContain("Inside the block");
-        expect(out).not.toContain("<!-- BEGIN BROWSER_VERIFICATION -->");
-        expect(out).not.toContain("<!-- END BROWSER_VERIFICATION -->");
-        expect(out).toContain("Before");
-        expect(out).toContain("After");
-    });
-
-    test("drops the browser-verification block when browserVerification is undefined", () => {
-        const template =
-            `Before\n\n<!-- BEGIN BROWSER_VERIFICATION -->\nInside the block\n<!-- END BROWSER_VERIFICATION -->\nAfter\n`;
-        const config: DmnConfig = {
-            ...PLEXX_CONFIG,
-            browserVerification: undefined,
-        };
-        const out = renderTemplate(template, config);
-        expect(out).not.toContain("Inside the block");
-        expect(out).not.toContain("<!-- BEGIN BROWSER_VERIFICATION -->");
     });
 
     test("uses claude-md-phase-branch wording when baseBranch.source is claude-md-phase-branch", () => {

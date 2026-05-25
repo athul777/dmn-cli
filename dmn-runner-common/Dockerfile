@@ -5,7 +5,6 @@
 #   - Node.js 22 + npm
 #   - gh CLI, git, jq, curl
 #   - bun (matches host package manager)
-#   - Playwright chromium + its OS deps (used by browser-verification)
 #   - the dmn-runner-common dispatcher.sh helper, sourced by per-executor
 #     entrypoints (defines write_status, start_dev_servers, traps)
 #
@@ -47,13 +46,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 ENV BUN_INSTALL=/home/dmn/.bun
 ENV PATH="${BUN_INSTALL}/bin:${PATH}"
 RUN curl -fsSL https://bun.sh/install | bash
-
-# Playwright MCP server + browser + its OS deps. Pre-cached so the
-# in-container `npx @playwright/mcp` is offline-fast on cold starts.
-RUN npm install -g @playwright/mcp \
-    && apt-get update \
-    && npx --yes playwright install --with-deps chromium \
-    && rm -rf /var/lib/apt/lists/*
 
 # Shared dispatcher script + dev-server wait helper. Per-executor
 # entrypoints source dispatcher.sh to get write_status, start_dev_servers,

@@ -31,38 +31,20 @@ templating engine, no expression language, no partials.
 
 All recognised placeholders, sourced from `dmn.config.ts`:
 
-| Placeholder                              | Source                                                                                          |
-| ---------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `{{TEAM_KEY}}`                           | `linearTeamKey`                                                                                 |
-| `{{TEST_CMD}}`                           | `testCmd`                                                                                       |
-| `{{LINT_CMD}}`                           | `lintCmd`                                                                                       |
-| `{{BASE_BRANCH_NAME}}`                   | `baseBranch` — literal value, or `${PHASE_BRANCH}` shell expansion for `claude-md-phase-branch` |
-| `{{BASE_BRANCH_DESC}}`                   | `baseBranch` — literal value, or `PHASE_BRANCH (read from CLAUDE.md)` for the latter mode       |
-| `{{COMMIT_FORMAT}}`                      | `commitFormat`, with internal `{{ID}}` resolved to `{{TEAM_KEY}}-XX`                            |
-| `{{PR_TITLE_FORMAT}}`                    | `prTitleFormat`, same resolution                                                                |
-| `{{PR_BODY_PREFIX}}`                     | `prBodyPrefix` (empty string permitted)                                                         |
-| `{{DEV_SERVER_URL}}`                     | first entry of `devServers`                                                                     |
-| `{{BROWSER_VERIFICATION_TRIGGER_GLOBS}}` | `browserVerification.triggerGlobs`, rendered as a markdown bulleted list                        |
+| Placeholder            | Source                                                                                          |
+| ---------------------- | ----------------------------------------------------------------------------------------------- |
+| `{{TEAM_KEY}}`         | `linearTeamKey`                                                                                 |
+| `{{TEST_CMD}}`         | `testCmd`                                                                                       |
+| `{{LINT_CMD}}`         | `lintCmd`                                                                                       |
+| `{{BASE_BRANCH_NAME}}` | `baseBranch` — literal value, or `${PHASE_BRANCH}` shell expansion for `claude-md-phase-branch` |
+| `{{BASE_BRANCH_DESC}}` | `baseBranch` — literal value, or `PHASE_BRANCH (read from CLAUDE.md)` for the latter mode       |
+| `{{COMMIT_FORMAT}}`    | `commitFormat`, with internal `{{ID}}` resolved to `{{TEAM_KEY}}-XX`                            |
+| `{{PR_TITLE_FORMAT}}`  | `prTitleFormat`, same resolution                                                                |
+| `{{PR_BODY_PREFIX}}`   | `prBodyPrefix` (empty string permitted)                                                         |
+| `{{DEV_SERVER_URL}}`   | first entry of `devServers`                                                                     |
 
 After substitution, any leftover `{{` in the rendered output is a failed render and
 should be treated as a fatal error by `dmn init`.
-
-## Browser-verification block (conditional)
-
-The implement template wraps the optional browser-verification block in HTML-comment
-delimiters:
-
-```
-<!-- BEGIN BROWSER_VERIFICATION -->
-…full block…
-<!-- END BROWSER_VERIFICATION -->
-```
-
-When `browserVerification.enabled === true`, the renderer keeps the inner content and
-strips the delimiter lines. When the flag is false (or `browserVerification` is
-absent), the renderer drops the entire block, delimiters included. This is Approach A
-from the issue spec — chosen over a separate `*.partial.md` file because keeping the
-block in the parent template makes the protocol easier to read end-to-end.
 
 ## Opt-out
 

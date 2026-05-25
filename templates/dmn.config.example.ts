@@ -49,8 +49,8 @@ const config: DmnConfig = {
 
     // Dev servers the runner starts before the implement step exercises
     // the app. Empty means no dev server is needed. The orchestrator
-    // publishes each declared port back to the host so browser-based
-    // verification flows can hit the running app.
+    // publishes each declared port back to the host so HTTP probes from
+    // within the container can hit the running app.
     //
     // If you run more than one dmn consumer on the same host (e.g. two
     // projects with implement tasks in flight at the same time), give
@@ -66,14 +66,6 @@ const config: DmnConfig = {
         //     // hostPort: 25173, // uncomment + pick a project-unique port to coexist with another dmn consumer
         // },
     ],
-
-    // Optional browser-based verification gating. When enabled, the
-    // implement step takes a screenshot before reporting success — used
-    // on UI-touching tasks to catch visual regressions.
-    browserVerification: {
-        enabled: false,
-        triggerGlobs: ["**/*.tsx", "**/*.css"],
-    },
 
     // Controls how `dmn init` materialises this template into a new
     // consumer repo. "render" rewrites placeholders with project-specific

@@ -36,7 +36,7 @@ dmn run POR-123                # real run: spawn implement → review → merge
 
 The orchestrator spawns each task inside a runner container. Pull the
 prebuilt base images from GHCR — they bake in Ubuntu, Node 22, Bun, gh,
-Playwright + chromium, and (per executor) the Claude Code or Codex CLI.
+and (per executor) the Claude Code or Codex CLI.
 
 ```bash
 docker pull ghcr.io/athul777/dmn-runner-base-claude:latest

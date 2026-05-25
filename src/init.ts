@@ -24,11 +24,7 @@ function templatePackDir(templatePack: string): string {
 
 /**
  * Substitute every `{{PLACEHOLDER}}` in `template` using values derived from
- * `config`. The conditional browser-verification block — delimited by
- * `<!-- BEGIN BROWSER_VERIFICATION -->` / `<!-- END BROWSER_VERIFICATION -->`
- * — is kept (delimiters stripped) when `config.browserVerification?.enabled`
- * is true, and dropped entirely (block + delimiters + the preceding blank
- * line) otherwise.
+ * `config`.
  *
  * Throws when any `{{…}}` survives the substitution pass. That indicates a
  * placeholder in the template the substitution table does not know about —
@@ -36,24 +32,7 @@ function templatePackDir(templatePack: string): string {
  * review, not silent passthrough.
  */
 export function renderTemplate(template: string, config: DmnConfig): string {
-    const browserVerificationEnabled =
-        config.browserVerification?.enabled === true;
-    let out = template;
-    if (browserVerificationEnabled) {
-        out = out
-            .replace(/<!-- BEGIN BROWSER_VERIFICATION -->\n/g, "")
-            .replace(/<!-- END BROWSER_VERIFICATION -->\n?/g, "");
-    } else {
-        out = out.replace(
-            /\n<!-- BEGIN BROWSER_VERIFICATION -->\n[\s\S]*?<!-- END BROWSER_VERIFICATION -->\n?/g,
-            "",
-        );
-    }
-
     const idPlaceholder = `${config.linearTeamKey}-XX`;
-    const triggerGlobs = (config.browserVerification?.triggerGlobs ?? [])
-        .map((g) => `- ${g}`)
-        .join("\n");
     const replacements: Record<string, string> = {
         "{{TEAM_KEY}}": config.linearTeamKey,
         "{{TEST_CMD}}": config.testCmd,
@@ -78,9 +57,9 @@ export function renderTemplate(template: string, config: DmnConfig): string {
         ),
         "{{DEV_SERVER_URL}}": config.devServers[0]?.url ??
             "http://localhost:5173/",
-        "{{BROWSER_VERIFICATION_TRIGGER_GLOBS}}": triggerGlobs,
     };
 
+    let out = template;
     for (const [placeholder, replacement] of Object.entries(replacements)) {
         out = out.replaceAll(placeholder, replacement);
     }

@@ -39,11 +39,10 @@ async function writeUserSkill(name: string, body: string): Promise<void> {
 }
 
 describe("loadSkill", () => {
-    test("loads the bundled playwright skill", async () => {
-        const s = await loadSkill("playwright", cwd);
-        expect(s.name).toBe("playwright");
+    test("loads the bundled github skill", async () => {
+        const s = await loadSkill("github", cwd);
+        expect(s.name).toBe("github");
         expect(s.type).toBe("mcp");
-        expect(s.config.command).toBe("npx");
     });
 
     test("loads the bundled linear-server skill with env_required", async () => {
@@ -61,17 +60,17 @@ describe("loadSkill", () => {
 
     test("user-defined skill takes precedence over a same-named bundled one", async () => {
         const override = `
-name: playwright
+name: github
 description: Overridden!
 type: mcp
 env_required: []
 config:
-  command: my-playwright
+  command: my-github
 `;
-        await writeUserSkill("playwright", override);
-        const s = await loadSkill("playwright", cwd);
+        await writeUserSkill("github", override);
+        const s = await loadSkill("github", cwd);
         expect(s.description).toContain("Overridden");
-        expect(s.config.command).toBe("my-playwright");
+        expect(s.config.command).toBe("my-github");
     });
 
     test("throws a friendly error for a missing skill", async () => {
@@ -101,24 +100,23 @@ config:
 
 describe("loadSkills (bulk)", () => {
     test("loads in declared order", async () => {
-        const skills = await loadSkills(["linear-server", "playwright"], cwd);
+        const skills = await loadSkills(["linear-server", "github"], cwd);
         expect(skills.map((s) => s.name)).toEqual([
             "linear-server",
-            "playwright",
+            "github",
         ]);
     });
 
     test("propagates a missing-skill error", async () => {
-        await expect(loadSkills(["playwright", "no-such-skill"], cwd)).rejects
+        await expect(loadSkills(["github", "no-such-skill"], cwd)).rejects
             .toThrow(/skill 'no-such-skill' not found/);
     });
 });
 
 describe("listSkills", () => {
-    test("includes the bundled playwright and linear-server", async () => {
+    test("includes the bundled linear-server and github", async () => {
         const entries = await listSkills(cwd);
         const names = entries.map((e) => e.name);
-        expect(names).toContain("playwright");
         expect(names).toContain("linear-server");
         expect(names).toContain("github");
         expect(names).toContain("dmn-tracker");
@@ -129,17 +127,17 @@ describe("listSkills", () => {
         const entries = await listSkills(cwd);
         const map = new Map(entries.map((e) => [e.name, e.source] as const));
         expect(map.get("custom-skill")).toBe("user");
-        expect(map.get("playwright")).toBe("bundled");
+        expect(map.get("github")).toBe("bundled");
     });
 
     test("hides bundled skill when a same-named user override exists", async () => {
         const override = VALID_YAML.replace(
             "name: custom-skill",
-            "name: playwright",
+            "name: github",
         );
-        await writeUserSkill("playwright", override);
+        await writeUserSkill("github", override);
         const entries = await listSkills(cwd);
-        const hits = entries.filter((e) => e.name === "playwright");
+        const hits = entries.filter((e) => e.name === "github");
         expect(hits).toHaveLength(1);
         expect(hits[0].source).toBe("user");
     });
@@ -158,11 +156,11 @@ describe("skillsToMcpConfig", () => {
     test("emits the mcp-config.json shape the entrypoint's jq pipeline produces", () => {
         const skills: Skill[] = [
             {
-                name: "playwright",
+                name: "github",
                 description: "",
                 type: "mcp",
                 env_required: [],
-                config: { command: "npx", args: ["-y", "@playwright/mcp@latest"] },
+                config: { command: "npx", args: ["-y", "@modelcontextprotocol/server-github"] },
             },
             {
                 name: "linear-server",
@@ -178,7 +176,7 @@ describe("skillsToMcpConfig", () => {
         ];
         expect(skillsToMcpConfig(skills)).toEqual({
             mcpServers: {
-                playwright: { command: "npx", args: ["-y", "@playwright/mcp@latest"] },
+                github: { command: "npx", args: ["-y", "@modelcontextprotocol/server-github"] },
                 "linear-server": {
                     type: "http",
                     url: "https://mcp.linear.app/mcp",
@@ -234,11 +232,11 @@ describe("entrypoint jq pipeline (DMN_SKILLS_JSON → mcp-config.json)", () => {
     test("jq pipeline emits the same shape as skillsToMcpConfig", async () => {
         const skills: Skill[] = [
             {
-                name: "playwright",
+                name: "github",
                 description: "",
                 type: "mcp",
                 env_required: [],
-                config: { command: "npx", args: ["-y", "@playwright/mcp@latest"] },
+                config: { command: "npx", args: ["-y", "@modelcontextprotocol/server-github"] },
             },
             {
                 name: "linear-server",
