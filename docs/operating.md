@@ -47,8 +47,8 @@ docker tag  ghcr.io/athul777/dmn-runner-base-claude:v0.1 dmn-runner-base-claude:
 # docker build -t dmn-runner-base-claude dmn-runner-base-claude/
 ```
 
-`dmn-runner-common` is the universal base (Ubuntu, gh, Bun, Playwright,
-the dispatcher script that mounts host config into the container) shared
+`dmn-runner-common` is the universal base (Ubuntu, gh, Bun, the
+dispatcher script that mounts host config into the container) shared
 by every executor. `dmn-runner-base-claude` layers Anthropic's `claude`
 CLI on top; future executors (Codex, Aider, …) ship as sibling images
 that share the same common base. The published `dmn-runner-base-claude`

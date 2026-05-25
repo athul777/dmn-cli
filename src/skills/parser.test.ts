@@ -2,16 +2,15 @@ import { describe, expect, test } from "bun:test";
 import { parseSkillYaml } from "./parser.ts";
 
 const VALID_YAML = `
-name: playwright
-description: Headless browser MCP server.
+name: github
+description: GitHub MCP server.
 type: mcp
 env_required: []
 config:
   command: npx
   args:
     - "-y"
-    - "@playwright/mcp@latest"
-    - "--headless"
+    - "@modelcontextprotocol/server-github"
 `;
 
 const VALID_WITH_ENV = `
@@ -32,7 +31,7 @@ describe("parseSkillYaml — happy path", () => {
         const res = parseSkillYaml(VALID_YAML);
         expect(res.ok).toBe(true);
         if (!res.ok) return;
-        expect(res.skill.name).toBe("playwright");
+        expect(res.skill.name).toBe("github");
         expect(res.skill.type).toBe("mcp");
         expect(res.skill.env_required).toEqual([]);
         expect(res.skill.config.command).toBe("npx");

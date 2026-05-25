@@ -89,37 +89,3 @@ This session runs **headless and unattended** inside a Docker container. There i
 4. **Respect exclusions** — If the issue has a "What NOT to Implement" section, do not build those features regardless of how related they seem.
 
 5. **Respect constraints** — Follow all Architecture Constraints listed in the issue and all Key Constraints from CLAUDE.md.
-
-<!-- BEGIN BROWSER_VERIFICATION -->
-### Browser verification (mandatory for UI-touching tasks)
-
-This step is **required** if the task modifies any of these paths:
-
-{{BROWSER_VERIFICATION_TRIGGER_GLOBS}}
-
-If none of these paths are touched, skip this section entirely.
-
-The goal is sanity-checking — proving the feature you implemented loads, behaves correctly on the happy path, and does not throw console errors. It is **not** a regression test for the rest of the app; cross-cutting regressions are the developer's job to catch via project-specific review tooling.
-
-After the implementation is complete and `{{TEST_CMD}}` passes, before opening the PR:
-
-1. **Confirm the dev server is healthy.** The autonomous-run entrypoint already started the dev server on `{{DEV_SERVER_URL}}` and waited for it to respond. Verify with:
-   ```bash
-   curl -sf {{DEV_SERVER_URL}} > /dev/null && echo OK
-   ```
-   If the curl fails, abort browser verification and report the error in the PR description — the dev server crashed or never came up, which is itself a regression worth surfacing.
-
-2. **Open a browser via the Playwright MCP server.** The container scopes a `playwright` MCP server in `/etc/dmn-runner/mcp-config.json`. Use the MCP tools to drive a Chromium instance against `{{DEV_SERVER_URL}}`. Reset client-side storage (e.g. IndexedDB, localStorage) before exercising the feature so each verification starts from a clean state.
-
-3. **Capture console errors throughout.** Subscribe to console events at the start of the session and keep a running buffer. Any `error`-level entry from your changes (filter out unrelated noise like Vite HMR pings) is a defect.
-
-4. **Exercise the happy path of the changed feature.** Walk through whatever the acceptance criteria describe — open a route, click a button, type into an input, drag a card. Use the most direct path to the assertion the criteria make. You do not need to test edge cases here; unit/integration tests cover those.
-
-5. **Verify behavior matches acceptance criteria.** Read each `- [ ]` line in the issue's Acceptance Criteria. For each one that involves user-visible behavior, confirm what you see matches the description.
-
-6. **Take a screenshot, attach to the PR description.** Save the screenshot under any path the orchestrator can later upload (e.g., `/tmp/<task-id>-screenshot.png`) and reference it in the PR body. Inline image attachment via `gh pr edit` is acceptable.
-
-7. **If anything failed in steps 3–5, fix and re-verify.** Console errors, behavioral mismatches, or hard crashes are all blockers — do not open the PR until the rudimentary check is clean.
-
-This block is sanity-checking only. It catches: pages that crash, console errors from your changes, obvious behavioral regressions in the feature you just built. It does **not** catch: regressions in features outside your scope.
-<!-- END BROWSER_VERIFICATION -->

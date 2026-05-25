@@ -218,11 +218,11 @@ describe("buildClaudeDockerRunArgs — implement task", () => {
     test("forwards DMN_SKILLS_JSON as serialised JSON of the attached skills", () => {
         const skills = [
             {
-                name: "playwright",
+                name: "github",
                 description: "",
                 type: "mcp" as const,
                 env_required: [],
-                config: { command: "npx", args: ["-y", "@playwright/mcp@latest", "--headless"] },
+                config: { command: "npx", args: ["-y", "@modelcontextprotocol/server-github"] },
             },
         ];
         const cmd = buildClaudeDockerRunArgs(

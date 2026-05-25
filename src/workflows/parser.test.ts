@@ -341,7 +341,7 @@ steps:
     success_criteria: status_file_ok
     outputs_to_next_step: []
     skills:
-      - playwright
+      - github
       - linear-server
     retry_policy:
       max_strikes: 1
@@ -349,7 +349,7 @@ steps:
 `);
         expect(res.ok).toBe(true);
         if (!res.ok) return;
-        expect(res.workflow.steps[0].skills).toEqual(["playwright", "linear-server"]);
+        expect(res.workflow.steps[0].skills).toEqual(["github", "linear-server"]);
     });
 
     test("defaults skills to [] when omitted", () => {
@@ -381,7 +381,7 @@ steps:
     prompt_template: implement-container
     success_criteria: status_file_ok
     outputs_to_next_step: []
-    skills: "playwright"
+    skills: "github"
     retry_policy:
       max_strikes: 1
       max_transient_retries: 1
@@ -403,7 +403,7 @@ steps:
     outputs_to_next_step: []
     skills:
       - ""
-      - playwright
+      - github
     retry_policy:
       max_strikes: 1
       max_transient_retries: 1

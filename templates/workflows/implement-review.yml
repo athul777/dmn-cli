@@ -44,7 +44,6 @@ steps:
     outputs_to_next_step:
       - pr_number
     skills:
-      - playwright
       - linear-server
     retry_policy:
       max_strikes: 3
@@ -56,7 +55,6 @@ steps:
     success_criteria: review_verdict_approved
     outputs_to_next_step: []
     skills:
-      - playwright
       - linear-server
     on_changes_needed:
       rerun_step: implement
