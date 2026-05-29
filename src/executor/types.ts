@@ -46,6 +46,13 @@ export type ExecutorTaskArgs = {
     devServers: DevServerConfig[];
     /** Fallback toggle when `devServers` is empty — publishes 5173:5173. */
     publishDevPort: boolean;
+    /** Added to every published host-side port (the left half of
+     *  `-p HOST:CONTAINER`, including the 5173 fallback) so N concurrent
+     *  runs of one project publish to distinct host ports instead of
+     *  fighting over the same one. The in-container port is untouched.
+     *  Defaults to 0 (no shift) when omitted — argv is then byte-for-byte
+     *  identical to a pre-offset build. */
+    hostPortOffset?: number;
     /** Status filename the runner writes to inside the worktree. */
     statusFile: string;
     /** Review verdict filename the runner writes to inside the worktree. */

@@ -59,6 +59,19 @@ describe("buildDryRunDockerArgs", () => {
         expect(portFlags).toEqual(["5173:5173", "8787:8787"]);
     });
 
+    test("applies the host-port offset to every published dev-server port", () => {
+        _setConfigForTests(BASE_CONFIG);
+        const argv = buildDryRunDockerArgs(BASE_CONFIG, "PLX-42", {
+            repoRoot: "/repo",
+            hostPortOffset: 10000,
+        });
+        const portFlags = argv
+            .map((tok, i) => (tok === "-p" ? argv[i + 1] : null))
+            .filter((v): v is string => v !== null);
+        // Host side shifted by 10000; in-container side untouched.
+        expect(portFlags).toEqual(["15173:5173", "18787:8787"]);
+    });
+
     test("falls back to 5173:5173 when devServers is empty", () => {
         _setConfigForTests({ ...BASE_CONFIG, devServers: [] });
         const argv = buildDryRunDockerArgs(

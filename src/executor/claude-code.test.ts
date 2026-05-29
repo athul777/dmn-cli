@@ -288,6 +288,85 @@ describe("buildClaudeDockerRunArgs — implement task", () => {
     });
 });
 
+describe("buildClaudeDockerRunArgs — host-port offset", () => {
+    test("adds the offset to the dev-server host port, leaving the in-container port intact", () => {
+        const cmd = buildClaudeDockerRunArgs(
+            {
+                ...baseImplementArgs,
+                publishDevPort: false,
+                hostPortOffset: 10000,
+                devServers: [
+                    { url: "http://localhost:5173/", startCmd: "bun run dev", port: 5173 },
+                ],
+            },
+            baseRunOpts,
+        );
+        expect(cmd).toContain("15173:5173");
+        expect(cmd).not.toContain("5173:5173");
+    });
+
+    test("stacks on top of an explicit hostPort", () => {
+        const cmd = buildClaudeDockerRunArgs(
+            {
+                ...baseImplementArgs,
+                publishDevPort: false,
+                hostPortOffset: 10000,
+                devServers: [
+                    {
+                        url: "http://localhost:5173/",
+                        startCmd: "bun run dev",
+                        port: 5173,
+                        hostPort: 25173,
+                    },
+                ],
+            },
+            baseRunOpts,
+        );
+        expect(cmd).toContain("35173:5173");
+    });
+
+    test("shifts the 5173 fallback when publishDevPort is true and devServers is empty", () => {
+        const cmd = buildClaudeDockerRunArgs(
+            { ...baseImplementArgs, hostPortOffset: 10000 },
+            baseRunOpts,
+        );
+        const portIdx = cmd.indexOf("-p");
+        expect(cmd[portIdx + 1]).toBe("15173:5173");
+    });
+
+    test("offset of 0 (or omitted) is byte-for-byte identical to a pre-offset build", () => {
+        const withZero = buildClaudeDockerRunArgs(
+            { ...baseImplementArgs, hostPortOffset: 0 },
+            baseRunOpts,
+        );
+        const omitted = buildClaudeDockerRunArgs(baseImplementArgs, baseRunOpts);
+        expect(withZero).toEqual(omitted);
+    });
+
+    test("two runs of one project with distinct offsets publish non-overlapping host ports", () => {
+        const devServers = [
+            { url: "http://localhost:5173/", startCmd: "bun run dev", port: 5173 },
+        ];
+        const runA = buildClaudeDockerRunArgs(
+            { ...baseImplementArgs, publishDevPort: false, hostPortOffset: 0, devServers },
+            baseRunOpts,
+        );
+        const runB = buildClaudeDockerRunArgs(
+            { ...baseImplementArgs, publishDevPort: false, hostPortOffset: 10000, devServers },
+            baseRunOpts,
+        );
+        const hostPortsOf = (cmd: string[]) =>
+            cmd
+                .map((tok, i) => (tok === "-p" ? cmd[i + 1] : null))
+                .filter((v): v is string => v !== null)
+                .map((m) => m.split(":")[0]);
+        expect(hostPortsOf(runA)).toEqual(["5173"]);
+        expect(hostPortsOf(runB)).toEqual(["15173"]);
+        const overlap = hostPortsOf(runA).filter((p) => hostPortsOf(runB).includes(p));
+        expect(overlap).toEqual([]);
+    });
+});
+
 describe("buildClaudeDockerRunArgs — review task", () => {
     const baseReviewArgs: ExecutorTaskArgs = {
         ...baseImplementArgs,

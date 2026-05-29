@@ -241,6 +241,85 @@ describe("buildCodexDockerRunArgs — implement task", () => {
     });
 });
 
+describe("buildCodexDockerRunArgs — host-port offset", () => {
+    test("adds the offset to the dev-server host port, leaving the in-container port intact", () => {
+        const cmd = buildCodexDockerRunArgs(
+            {
+                ...baseImplementArgs,
+                publishDevPort: false,
+                hostPortOffset: 10000,
+                devServers: [
+                    { url: "http://localhost:5173/", startCmd: "bun run dev", port: 5173 },
+                ],
+            },
+            {},
+        );
+        expect(cmd).toContain("15173:5173");
+        expect(cmd).not.toContain("5173:5173");
+    });
+
+    test("stacks on top of an explicit hostPort", () => {
+        const cmd = buildCodexDockerRunArgs(
+            {
+                ...baseImplementArgs,
+                publishDevPort: false,
+                hostPortOffset: 10000,
+                devServers: [
+                    {
+                        url: "http://localhost:5173/",
+                        startCmd: "bun run dev",
+                        port: 5173,
+                        hostPort: 25173,
+                    },
+                ],
+            },
+            {},
+        );
+        expect(cmd).toContain("35173:5173");
+    });
+
+    test("shifts the 5173 fallback when publishDevPort is true and devServers is empty", () => {
+        const cmd = buildCodexDockerRunArgs(
+            { ...baseImplementArgs, hostPortOffset: 10000 },
+            {},
+        );
+        const portIdx = cmd.indexOf("-p");
+        expect(cmd[portIdx + 1]).toBe("15173:5173");
+    });
+
+    test("offset of 0 (or omitted) is byte-for-byte identical to a pre-offset build", () => {
+        const withZero = buildCodexDockerRunArgs(
+            { ...baseImplementArgs, hostPortOffset: 0 },
+            {},
+        );
+        const omitted = buildCodexDockerRunArgs(baseImplementArgs, {});
+        expect(withZero).toEqual(omitted);
+    });
+
+    test("two runs of one project with distinct offsets publish non-overlapping host ports", () => {
+        const devServers = [
+            { url: "http://localhost:5173/", startCmd: "bun run dev", port: 5173 },
+        ];
+        const runA = buildCodexDockerRunArgs(
+            { ...baseImplementArgs, publishDevPort: false, hostPortOffset: 0, devServers },
+            {},
+        );
+        const runB = buildCodexDockerRunArgs(
+            { ...baseImplementArgs, publishDevPort: false, hostPortOffset: 10000, devServers },
+            {},
+        );
+        const hostPortsOf = (cmd: string[]) =>
+            cmd
+                .map((tok, i) => (tok === "-p" ? cmd[i + 1] : null))
+                .filter((v): v is string => v !== null)
+                .map((m) => m.split(":")[0]);
+        expect(hostPortsOf(runA)).toEqual(["5173"]);
+        expect(hostPortsOf(runB)).toEqual(["15173"]);
+        const overlap = hostPortsOf(runA).filter((p) => hostPortsOf(runB).includes(p));
+        expect(overlap).toEqual([]);
+    });
+});
+
 describe("buildCodexDockerRunArgs — review task", () => {
     const baseReviewArgs: ExecutorTaskArgs = {
         ...baseImplementArgs,
