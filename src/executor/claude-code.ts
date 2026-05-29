@@ -164,16 +164,20 @@ export function buildClaudeDockerRunArgs(
     ];
 
     if (task.taskType === "implement") {
+        // Shift only the host side; the in-container port is left intact so
+        // health checks (which target the container) are unaffected. 0 when
+        // unset → byte-for-byte identical mappings.
+        const hostPortOffset = task.hostPortOffset ?? 0;
         if (task.devServers.length > 0) {
             for (const ds of task.devServers) {
                 const containerPort = ds.port ?? derivePortFromUrl(ds.url);
                 if (containerPort !== null) {
-                    const hostPort = ds.hostPort ?? containerPort;
+                    const hostPort = (ds.hostPort ?? containerPort) + hostPortOffset;
                     cmd.push("-p", `${hostPort}:${containerPort}`);
                 }
             }
         } else if (task.publishDevPort) {
-            cmd.push("-p", "5173:5173");
+            cmd.push("-p", `${5173 + hostPortOffset}:5173`);
         }
     }
 

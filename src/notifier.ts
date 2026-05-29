@@ -9,9 +9,8 @@
 // "aggressive keep-everything for v1" per the design plan.
 
 import { promises as fs } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
-import { getConfig } from "./config.ts";
+import { projectStateBaseDir } from "./state.ts";
 
 export type NotifyArgs = {
     title: string;
@@ -31,7 +30,9 @@ export type NotifierDeps = {
 };
 
 export function getDefaultLogsRoot(): string {
-    return join(homedir(), ".dmn", getConfig().projectName, "logs");
+    // Anchored to the project's state base dir so a `DMN_RUN_SLOT` run keeps
+    // its logs under the same slot as its lock and run history.
+    return join(projectStateBaseDir(), "logs");
 }
 
 export async function notify(

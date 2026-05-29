@@ -66,17 +66,59 @@ export function makeStateDirs(baseDir: string): StateDirs {
     };
 }
 
+/** A run slot must be a single safe path segment so it can't escape the
+ *  project's state dir (`..`, `/`, etc. are rejected). */
+const RUN_SLOT_PATTERN = /^[A-Za-z0-9._-]+$/;
+
 /**
- * Per-project state directory under ~/.dmn/<projectName>/. Resolved
- * lazily so consumers of state.ts that don't need on-disk state (e.g.
- * unit tests that pass an explicit StateDirs) don't have to load the
- * config first. Critical for cross-project concurrency: every dmn
- * consumer namespaces its active-run.json by projectName, so two
- * projects can run side by side without colliding on the lock file.
+ * Per-invocation run slot read from `DMN_RUN_SLOT`. When set (non-empty),
+ * the project's state base dir is namespaced under `slots/<name>/` so two
+ * concurrent runs of the *same* project don't collide on the run lock,
+ * `active-run.json`, `runs/`, or `logs/`. Unset/empty → today's path,
+ * exactly. Follows the `PHASE_BRANCH` env-override precedent.
+ *
+ * Throws on a malformed slot (path-traversal or shell-unsafe chars) so a
+ * typo surfaces loudly rather than silently writing state to a surprising
+ * directory.
+ */
+export function resolveRunSlot(): string | undefined {
+    const raw = process.env.DMN_RUN_SLOT;
+    if (raw === undefined) return undefined;
+    const slot = raw.trim();
+    if (slot === "") return undefined;
+    if (slot === "." || slot === ".." || !RUN_SLOT_PATTERN.test(slot)) {
+        throw new Error(
+            `invalid DMN_RUN_SLOT '${raw}': must match [A-Za-z0-9._-] and not be '.' or '..'`,
+        );
+    }
+    return slot;
+}
+
+/**
+ * Resolve the on-disk base dir for this project's run state:
+ * `~/.dmn/<projectName>/` normally, or `~/.dmn/<projectName>/slots/<name>/`
+ * when `DMN_RUN_SLOT` is set. Shared by `getDefaultStateDirs()` and the
+ * notifier's logs root so the lock, history, and logs all move together
+ * under a slot.
+ */
+export function projectStateBaseDir(): string {
+    const base = join(homedir(), ".dmn", getConfig().projectName);
+    const slot = resolveRunSlot();
+    return slot === undefined ? base : join(base, "slots", slot);
+}
+
+/**
+ * Per-project state directory under ~/.dmn/<projectName>/ (or a slot
+ * subdirectory — see {@link projectStateBaseDir}). Resolved lazily so
+ * consumers of state.ts that don't need on-disk state (e.g. unit tests
+ * that pass an explicit StateDirs) don't have to load the config first.
+ * Critical for cross-project concurrency: every dmn consumer namespaces
+ * its active-run.json by projectName, so two projects can run side by side
+ * without colliding on the lock file; the run slot extends that to two
+ * concurrent runs of the same project.
  */
 export function getDefaultStateDirs(): StateDirs {
-    const projectName = getConfig().projectName;
-    return makeStateDirs(join(homedir(), ".dmn", projectName));
+    return makeStateDirs(projectStateBaseDir());
 }
 
 export async function readActiveRun(

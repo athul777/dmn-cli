@@ -36,6 +36,7 @@ import {
     archiveRun,
     getDefaultStateDirs,
     readActiveRun,
+    resolveRunSlot,
     type Task,
     writeActiveRun,
 } from "./state.ts";
@@ -110,13 +111,15 @@ export async function versionText(): Promise<string> {
 
 function helpText(): string {
     const dirs = getDefaultStateDirs();
+    const slot = resolveRunSlot();
+    const slotLine = slot ? `\n  Slot:       ${slot}` : "";
     return `dmn — autonomous Linear-driven orchestrator
 
 Usage:
   dmn init [--force]
   dmn doctor
-  dmn run-phase <linear-project-id> [--dry-run] [--lint]
-  dmn run <task-id> [<task-id>...] [--dry-run] [--lint]
+  dmn run-phase <linear-project-id> [--dry-run] [--lint] [--slot <name>] [--host-port-offset <n>]
+  dmn run <task-id> [<task-id>...] [--dry-run] [--lint] [--slot <name>] [--host-port-offset <n>]
   dmn lint <task-id-or-path>
   dmn validate-phase-plan <plan-path>
   dmn workflow list
@@ -146,13 +149,24 @@ Flags:
              if any issue fails spec validation. Off by default.
   --force    Overwrite hand-edited .claude/commands/ files on re-render.
              Available on init.
+  --slot <name>           Namespace this run's state dir + logs under
+                          slots/<name>/ so concurrent runs of one project
+                          don't collide. Alias for DMN_RUN_SLOT.
+  --host-port-offset <n>  Add <n> to every published dev-server host port
+                          so concurrent runs don't fight over the same one.
+                          Alias for DMN_HOST_PORT_OFFSET.
 
 Environment:
   LINEAR_API_TOKEN  Personal API token used to fetch Linear issue bodies.
                     Required only when --lint is passed or when using the
                     \`lint\` / \`validate-phase-plan\` subcommands.
+  DMN_RUN_SLOT      Run-slot name; namespaces this run's state dir + logs
+                    under slots/<name>/ so N runs of one project coexist.
+  DMN_HOST_PORT_OFFSET  Integer added to each published dev-server host
+                    port. Lets concurrent implement containers bind
+                    distinct host ports.
 
-State:
+State:${slotLine}
   Active run: ${dirs.activeRun}
   History:    ${dirs.runsHistory}/<run-id>.json
 `;
@@ -162,13 +176,40 @@ type Argv = {
     subcommand: string | undefined;
     positional: string[];
     flags: Set<string>;
+    /** Value-bearing flags (e.g. `--slot a`, `--host-port-offset 10000`),
+     *  parsed in both `--flag value` and `--flag=value` forms. Bare boolean
+     *  flags stay in `flags`; only members of {@link VALUE_FLAGS} consume a
+     *  value so existing toggles (--dry-run, --lint, --force) are untouched. */
+    options: Map<string, string>;
 };
+
+/** Flags that consume the following token (or a `=value` suffix) as their
+ *  value. Everything else starting with `-` remains a boolean flag. */
+const VALUE_FLAGS = new Set(["--slot", "--host-port-offset"]);
 
 function parseArgv(rawArgs: string[]): Argv {
     const positional: string[] = [];
     const flags = new Set<string>();
+    const options = new Map<string, string>();
     let subcommand: string | undefined;
-    for (const arg of rawArgs) {
+    for (let i = 0; i < rawArgs.length; i++) {
+        const arg = rawArgs[i];
+        // `--key=value` form (only for known value-flags; anything else with
+        // an `=` falls through to the flag set untouched).
+        const eq = arg.startsWith("--") ? arg.indexOf("=") : -1;
+        if (eq > 0 && VALUE_FLAGS.has(arg.slice(0, eq))) {
+            options.set(arg.slice(0, eq), arg.slice(eq + 1));
+            continue;
+        }
+        // `--key value` form — consume the next token as the value.
+        if (VALUE_FLAGS.has(arg)) {
+            const next = rawArgs[i + 1];
+            if (next !== undefined) {
+                options.set(arg, next);
+                i++;
+            }
+            continue;
+        }
         if (arg.startsWith("-")) {
             flags.add(arg);
             continue;
@@ -176,7 +217,40 @@ function parseArgv(rawArgs: string[]): Argv {
         if (subcommand === undefined) subcommand = arg;
         else positional.push(arg);
     }
-    return { subcommand, positional, flags };
+    return { subcommand, positional, flags, options };
+}
+
+/**
+ * Promote the `--slot` / `--host-port-offset` CLI flags into their env-var
+ * equivalents (`DMN_RUN_SLOT` / `DMN_HOST_PORT_OFFSET`) so the rest of the
+ * code reads a single source of truth — the env, matching the established
+ * `PHASE_BRANCH` precedent. An explicit flag overrides an inherited env var
+ * (the flag is the more specific, more local signal).
+ */
+function applyRunOverridesToEnv(argv: Argv): void {
+    const slot = argv.options.get("--slot");
+    if (slot !== undefined) process.env.DMN_RUN_SLOT = slot;
+    const offset = argv.options.get("--host-port-offset");
+    if (offset !== undefined) process.env.DMN_HOST_PORT_OFFSET = offset;
+}
+
+/**
+ * Resolve the host-port offset from `DMN_HOST_PORT_OFFSET` (already merged
+ * with `--host-port-offset` by {@link applyRunOverridesToEnv}). Added to each
+ * published dev-server host port so concurrent runs of one project bind
+ * distinct ports. Unset/empty → 0 (unchanged). Throws on a malformed value
+ * so a typo surfaces loudly instead of silently disabling the offset.
+ */
+function resolveHostPortOffset(): number {
+    const raw = process.env.DMN_HOST_PORT_OFFSET;
+    if (raw === undefined || raw.trim() === "") return 0;
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n < 0) {
+        throw new Error(
+            `invalid DMN_HOST_PORT_OFFSET '${raw}': must be a non-negative integer`,
+        );
+    }
+    return n;
 }
 
 function logIntendedActions(steps: string[]): void {
@@ -197,7 +271,7 @@ function logIntendedActions(steps: string[]): void {
 export function buildDryRunDockerArgs(
     config: DmnConfig,
     taskId: string,
-    opts: { repoRoot: string },
+    opts: { repoRoot: string; hostPortOffset?: number },
 ): string[] {
     const executor = createExecutor(config, {
         claudeOauthToken: "<claude-code-oauth-token>",
@@ -217,6 +291,7 @@ export function buildDryRunDockerArgs(
         containerName: `dmn-${taskId}-implement-<ts>`,
         devServers: config.devServers,
         publishDevPort: config.devServers.length === 0,
+        hostPortOffset: opts.hostPortOffset,
         statusFile: statusFilename(),
         verdictFile: verdictFilename(),
         skills: [],
@@ -410,8 +485,18 @@ async function runTasks(argv: Argv): Promise<number> {
         ]);
         const config = getConfig();
         const repoRoot = process.cwd();
+        let hostPortOffset: number;
+        try {
+            hostPortOffset = resolveHostPortOffset();
+        } catch (e) {
+            console.error(`error: ${(e as Error).message}`);
+            return 1;
+        }
         for (const id of taskIds) {
-            logDockerSpawn(id, buildDryRunDockerArgs(config, id, { repoRoot }));
+            logDockerSpawn(
+                id,
+                buildDryRunDockerArgs(config, id, { repoRoot, hostPortOffset }),
+            );
         }
         return 0;
     }
@@ -499,6 +584,7 @@ async function executeRunLive(taskIds: string[]): Promise<number> {
         repoRoot: ctx.repoRoot,
         ghToken: ctx.ghToken,
         linearApiKey: ctx.linearApiKey,
+        hostPortOffset: ctx.hostPortOffset,
         tracker: ctx.tracker,
         executor: ctx.executor,
         vcs: ctx.vcs,
@@ -640,6 +726,7 @@ async function executePhaseRunLive(projectId: string): Promise<number> {
         repoRoot: ctx.repoRoot,
         ghToken: ctx.ghToken,
         linearApiKey: ctx.linearApiKey,
+        hostPortOffset: ctx.hostPortOffset,
         tracker: ctx.tracker,
         executor: ctx.executor,
         vcs: ctx.vcs,
@@ -663,6 +750,9 @@ type RunContext = {
     phaseBranch: string;
     ghToken: string;
     linearApiKey: string | undefined;
+    /** Resolved DMN_HOST_PORT_OFFSET (0 when unset). Threaded into every
+     *  spawned task so concurrent runs publish distinct host ports. */
+    hostPortOffset: number;
     /** Issue-tracker provider built from DmnConfig.tracker + process env. */
     tracker: TrackerProvider;
     /** Agent CLI executor built from DmnConfig.executor + process env. */
@@ -709,6 +799,16 @@ async function prepareRunContext(): Promise<RunContext | RunContextErr> {
     }
     const linearApiKey = process.env.LINEAR_API_KEY ?? process.env.LINEAR_API_TOKEN;
 
+    // Resolve the host-port offset up front so a malformed value fails the
+    // run before any disk/tracker work happens.
+    let hostPortOffset: number;
+    try {
+        hostPortOffset = resolveHostPortOffset();
+    } catch (e) {
+        console.error(`error: ${(e as Error).message}`);
+        return { ok: false, exitCode: 1 };
+    }
+
     const existing = await readActiveRun();
     if (existing && existing.status === "running") {
         console.error(
@@ -740,6 +840,7 @@ async function prepareRunContext(): Promise<RunContext | RunContextErr> {
         phaseBranch,
         ghToken,
         linearApiKey,
+        hostPortOffset,
         tracker,
         executor,
         vcs,
@@ -753,6 +854,8 @@ type RunLoopArgs = {
     repoRoot: string;
     ghToken: string;
     linearApiKey: string | undefined;
+    /** Resolved host-port offset, applied to every spawned implement task. */
+    hostPortOffset: number;
     tracker: TrackerProvider;
     /** Agent CLI executor built once per run from the resolved DmnConfig + env. */
     executor: AgentExecutor;
@@ -805,6 +908,7 @@ async function runLoop(args: RunLoopArgs): Promise<RunLoopResult> {
             repoRoot: args.repoRoot,
             ghToken: args.ghToken,
             linearApiKey: args.linearApiKey,
+            hostPortOffset: args.hostPortOffset,
             tracker,
             executor: args.executor,
             vcs: args.vcs,
@@ -1074,6 +1178,9 @@ type ExecuteTaskArgs = {
     repoRoot: string;
     ghToken: string;
     linearApiKey: string | undefined;
+    /** Host-port offset applied to the spawned implement container's
+     *  published dev-server ports. 0 → unchanged. */
+    hostPortOffset: number;
     tracker: TrackerProvider;
     /** Agent CLI executor (claude-code today; codex/aider/… tomorrow).
      *  Built once per runLoop in prepareRunContext and threaded down to
@@ -1273,6 +1380,7 @@ async function executeTask(args: ExecuteTaskArgs): Promise<TaskResult> {
                 devServers: config.devServers,
                 publishDevPort: taskType === "implement" &&
                     config.devServers.length === 0,
+                hostPortOffset: args.hostPortOffset,
                 statusFile: statusFilename(),
                 verdictFile: verdictFilename(),
                 skills,
@@ -1603,8 +1711,12 @@ async function validatePhasePlanCmd(argv: Argv): Promise<number> {
  * things landed).
  */
 async function status(_argv: Argv): Promise<number> {
+    // Echo the active slot (from DMN_RUN_SLOT) so an operator running several
+    // concurrent slots can see which one this terminal is reading.
+    const slot = resolveRunSlot();
     const run = await readActiveRun();
     if (run === null) {
+        if (slot) console.log(`slot:          ${slot}`);
         console.log("no active run");
         return 0;
     }
@@ -1612,6 +1724,7 @@ async function status(_argv: Argv): Promise<number> {
     for (const t of run.tasks) {
         counts[t.status] = (counts[t.status] ?? 0) + 1;
     }
+    if (slot) console.log(`slot:          ${slot}`);
     console.log(`run_id:        ${run.run_id}`);
     console.log(`type:          ${run.type}`);
     console.log(`phase_branch:  ${run.phase_branch}`);
@@ -2279,9 +2392,20 @@ function isSubcommand(name: string | undefined): name is SubcommandName {
 
 async function main(): Promise<number> {
     const argv = parseArgv(process.argv.slice(2));
+    // Promote --slot / --host-port-offset into their env vars before anything
+    // reads them (helpText, status, the run path all resolve from the env).
+    applyRunOverridesToEnv(argv);
     if (argv.flags.has("--version") || argv.flags.has("-v")) {
         console.log(await versionText());
         return 0;
+    }
+    // Validate the run slot once, up front, so a malformed DMN_RUN_SLOT / --slot
+    // produces a clean error instead of throwing deep inside a subcommand.
+    try {
+        resolveRunSlot();
+    } catch (e) {
+        console.error(`error: ${(e as Error).message}`);
+        return 1;
     }
     // `dmn doctor` validates the config file itself, so it must run even
     // when `loadConfig()` would otherwise short-circuit the dispatcher.
