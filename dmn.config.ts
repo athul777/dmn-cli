@@ -7,7 +7,7 @@ import type { DmnConfig } from "./src/config.ts";
 
 const config: DmnConfig = {
     projectName: "dmn-self-test",
-    linearTeamKey: "POR",
+    linearTeamKey: "DMN",
     runnerImage: "dmn-runner",
     labelPrefix: "dmn",
 
@@ -34,7 +34,7 @@ const config: DmnConfig = {
             in_review: "In Review",
             done: "Done",
             canceled: "Canceled",
-            needs_human: "Todo",
+            needs_human: "Needs Human",
         },
     },
 };
