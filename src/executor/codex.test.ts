@@ -403,6 +403,17 @@ describe("createCodexExecutor", () => {
     });
 });
 
+describe("dmn-runner-base-codex entrypoint", () => {
+    test("bypasses Codex's inner sandbox because Docker is the runner sandbox", async () => {
+        const entrypoint = await fs.readFile(
+            join(import.meta.dir, "../../dmn-runner-base-codex/entrypoint.sh"),
+            "utf-8",
+        );
+        expect(entrypoint).toContain("--dangerously-bypass-approvals-and-sandbox");
+        expect(entrypoint).not.toContain('"--full-auto"');
+    });
+});
+
 describe("createCodexExecutor.parseStatus", () => {
     async function setupWorktree(): Promise<string> {
         return await fs.mkdtemp(join(tmpdir(), "dmn-codex-exec-test-"));
