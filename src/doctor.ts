@@ -2,8 +2,8 @@
 // half-dozen ways a host can be misconfigured (no runner image, missing
 // Linear token, unwritable state dir, …) before the operator has invested
 // minutes into a `dmn run` that fails late. Reports one line per check;
-// exits 0 on all-green, 1 on any failure. Warnings (e.g. an unset Claude
-// OAuth token) do not influence the exit code — they're informational.
+// exits 0 on all-green, 1 on any failure. Warnings (e.g. missing executor
+// auth fallback paths) do not influence the exit code — they're informational.
 
 import { promises as fs } from "node:fs";
 import { homedir } from "node:os";
@@ -40,6 +40,8 @@ export type DoctorDeps = {
     verifyLinearTeam: (token: string, teamKey: string) => Promise<CheckOutcome>;
     /** Returns the resolved gh token, or null if unavailable. */
     resolveGhToken: () => Promise<string | null>;
+    /** True when `path` exists and can be read by the current process. */
+    fileExists: (path: string) => Promise<boolean>;
     env: NodeJS.ProcessEnv;
     home: string;
 };
@@ -50,7 +52,7 @@ const CHECK_NAMES_AFTER_CONFIG = [
     "state directory writable",
     "Linear token resolves and team key is real",
     "GH token resolves",
-    "CLAUDE_CODE_OAUTH_TOKEN",
+    "executor auth",
 ] as const;
 
 /**
@@ -145,22 +147,86 @@ export async function runChecks(deps: DoctorDeps): Promise<DoctorCheck[]> {
             : "neither GH_TOKEN nor `gh auth token` produced a token",
     });
 
-    if (deps.env.CLAUDE_CODE_OAUTH_TOKEN) {
-        checks.push({
+    checks.push(await executorAuthCheck(config, deps));
+
+    return checks;
+}
+
+async function executorAuthCheck(
+    config: DmnConfig,
+    deps: DoctorDeps,
+): Promise<DoctorCheck> {
+    const executorType = config.executor?.type ?? "claude-code";
+    if (executorType === "codex") {
+        return await codexAuthCheck(deps);
+    }
+    return claudeAuthCheck(deps.env);
+}
+
+function claudeAuthCheck(env: NodeJS.ProcessEnv): DoctorCheck {
+    if (env.CLAUDE_CODE_OAUTH_TOKEN) {
+        return {
             name: "CLAUDE_CODE_OAUTH_TOKEN",
             status: "pass",
             message: "set",
-        });
-    } else {
-        checks.push({
-            name: "CLAUDE_CODE_OAUTH_TOKEN",
+        };
+    }
+    return {
+        name: "CLAUDE_CODE_OAUTH_TOKEN",
+        status: "warn",
+        message:
+            "not set — live runs that rely on interactive Claude auth will hang inside the container",
+    };
+}
+
+async function codexAuthCheck(deps: DoctorDeps): Promise<DoctorCheck> {
+    const openaiApiKey = deps.env.OPENAI_API_KEY;
+    const explicitAuthFile = deps.env.CODEX_AUTH_FILE;
+    if (explicitAuthFile && explicitAuthFile.length > 0) {
+        if (await deps.fileExists(explicitAuthFile)) {
+            return {
+                name: "Codex auth",
+                status: "pass",
+                message: "CODEX_AUTH_FILE points to a readable ChatGPT auth file",
+            };
+        }
+        if (openaiApiKey) {
+            return {
+                name: "Codex auth",
+                status: "pass",
+                message:
+                    "OPENAI_API_KEY is set; CODEX_AUTH_FILE points to a missing file",
+            };
+        }
+        return {
+            name: "Codex auth",
             status: "warn",
             message:
-                "not set — live runs that rely on interactive Claude auth will hang inside the container",
-        });
+                "CODEX_AUTH_FILE points to a missing file; run `codex login`, then export CODEX_AUTH_FILE=\"$HOME/.codex/auth.json\", or set OPENAI_API_KEY for API billing",
+        };
     }
 
-    return checks;
+    const defaultAuthFile = join(deps.home, ".codex", "auth.json");
+    if (await deps.fileExists(defaultAuthFile)) {
+        return {
+            name: "Codex auth",
+            status: "pass",
+            message: "$HOME/.codex/auth.json exists from `codex login`",
+        };
+    }
+    if (openaiApiKey) {
+        return {
+            name: "Codex auth",
+            status: "pass",
+            message: "OPENAI_API_KEY is set for API-billing fallback",
+        };
+    }
+    return {
+        name: "Codex auth",
+        status: "warn",
+        message:
+            "no ChatGPT auth file or OPENAI_API_KEY found; run `codex login`, export CODEX_AUTH_FILE=\"$HOME/.codex/auth.json\", or set OPENAI_API_KEY for API billing",
+    };
 }
 
 function imagePresenceCheck(
@@ -245,6 +311,15 @@ export async function defaultEnsureWritable(path: string): Promise<CheckOutcome>
     }
 }
 
+export async function defaultFileExists(path: string): Promise<boolean> {
+    try {
+        await fs.access(path);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 const LINEAR_GRAPHQL_URL = "https://api.linear.app/graphql";
 
 /** Default Linear team verifier. One small GraphQL query; the API call
@@ -326,6 +401,7 @@ export async function doctor(): Promise<number> {
         ensureWritable: defaultEnsureWritable,
         verifyLinearTeam: defaultVerifyLinearTeam,
         resolveGhToken: defaultResolveGhToken,
+        fileExists: defaultFileExists,
         env: process.env,
         home: homedir(),
     });

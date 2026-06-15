@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { promises as fs } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { type DmnConfig, getConfig, loadConfig } from "./config.ts";
 import { doctor } from "./doctor.ts";
@@ -15,6 +16,7 @@ import {
     spawnContainer,
 } from "./spawner.ts";
 import { createExecutor } from "./executor/index.ts";
+import { DEFAULT_CODEX_AUTH_FILE } from "./executor/codex.ts";
 import type { AgentExecutor } from "./executor/types.ts";
 import { issueCmd as runIssueCmd } from "./issue.ts";
 import { milestoneCmd as runMilestoneCmd } from "./milestone.ts";
@@ -253,6 +255,42 @@ function resolveHostPortOffset(): number {
     return n;
 }
 
+export type CodexAuthFileResolution = {
+    authFile?: string;
+    missingExplicitAuthFile?: string;
+};
+
+async function pathExists(path: string): Promise<boolean> {
+    try {
+        await fs.access(path);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Resolve Codex's ChatGPT-login auth file without reading its contents.
+ * Explicit CODEX_AUTH_FILE wins; otherwise use the standard `codex login`
+ * location when it exists. Missing explicit paths are reported separately
+ * so live runs can warn while still allowing OPENAI_API_KEY fallback.
+ */
+export async function resolveCodexAuthFile(
+    env: NodeJS.ProcessEnv = process.env,
+    home: string = homedir(),
+): Promise<CodexAuthFileResolution> {
+    const explicit = env.CODEX_AUTH_FILE;
+    if (explicit && explicit.length > 0) {
+        if (await pathExists(explicit)) return { authFile: explicit };
+        return { missingExplicitAuthFile: explicit };
+    }
+    const defaultAuthFile = home === homedir()
+        ? DEFAULT_CODEX_AUTH_FILE
+        : join(home, ".codex", "auth.json");
+    if (await pathExists(defaultAuthFile)) return { authFile: defaultAuthFile };
+    return {};
+}
+
 function logIntendedActions(steps: string[]): void {
     console.log("[dry-run] intended actions:");
     for (let i = 0; i < steps.length; i++) {
@@ -277,6 +315,7 @@ export function buildDryRunDockerArgs(
         claudeOauthToken: "<claude-code-oauth-token>",
         claudeConfigFile: DEFAULT_CLAUDE_CONFIG_FILE,
         openaiApiKey: "<openai-api-key>",
+        codexAuthFile: "<codex-auth-file>",
     });
     const slug = `${taskId.toLowerCase()}-<slug>`;
     return executor.buildRunArgs({
@@ -786,16 +825,27 @@ async function prepareRunContext(): Promise<RunContext | RunContextErr> {
     }
     const claudeOauthToken = process.env.CLAUDE_CODE_OAUTH_TOKEN;
     const openaiApiKey = process.env.OPENAI_API_KEY;
+    const codexAuth = await resolveCodexAuthFile(process.env);
     const executorType = getConfig().executor?.type ?? "claude-code";
     if (executorType === "claude-code" && !claudeOauthToken) {
         console.error(
             "warning: CLAUDE_CODE_OAUTH_TOKEN not set; falling back to the host's ~/.claude.json (mounted read-only and copied into place by the runner entrypoint). Long runs may fail on token refresh.",
         );
     }
-    if (executorType === "codex" && !openaiApiKey) {
-        console.error(
-            "warning: OPENAI_API_KEY not set; the codex runner container will fail to authenticate at start.",
-        );
+    if (executorType === "codex") {
+        if (codexAuth.missingExplicitAuthFile) {
+            const fallback = openaiApiKey
+                ? "continuing with OPENAI_API_KEY fallback."
+                : "run `codex login`, then export CODEX_AUTH_FILE=\"$HOME/.codex/auth.json\", or set OPENAI_API_KEY for API billing.";
+            console.error(
+                `warning: CODEX_AUTH_FILE points to a missing auth file (${codexAuth.missingExplicitAuthFile}); ${fallback}`,
+            );
+        }
+        if (!codexAuth.authFile && !openaiApiKey) {
+            console.error(
+                "warning: no Codex auth source found; run `codex login`, export CODEX_AUTH_FILE=\"$HOME/.codex/auth.json\", or set OPENAI_API_KEY for API billing.",
+            );
+        }
     }
     const linearApiKey = process.env.LINEAR_API_KEY ?? process.env.LINEAR_API_TOKEN;
 
@@ -830,6 +880,7 @@ async function prepareRunContext(): Promise<RunContext | RunContextErr> {
         claudeOauthToken,
         claudeConfigFile: DEFAULT_CLAUDE_CONFIG_FILE,
         openaiApiKey,
+        codexAuthFile: codexAuth.authFile,
     });
     const vcs = createVcsProvider(getConfig().vcs ?? { type: "github" }, { cwd: repoRoot });
     const tracker = loadTracker(getConfig(), { apiKey: linearToken });

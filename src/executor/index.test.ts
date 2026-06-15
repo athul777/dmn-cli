@@ -103,8 +103,34 @@ describe("createExecutor", () => {
             publishDevPort: false,
             statusFile: ".dmn-status.json",
             verdictFile: ".dmn-review-verdict",
+            skills: [],
         });
         expect(cmd).toContain("OPENAI_API_KEY=sk-openai-xxx");
+    });
+
+    test("threads codexAuthFile from env into the codex executor", () => {
+        const ex = createExecutor(
+            baseConfig({ executor: { type: "codex" } }),
+            { codexAuthFile: "/home/u/.codex/auth.json" },
+        );
+        const cmd = ex.buildRunArgs({
+            image: "test-runner",
+            taskType: "implement",
+            linearId: "TST-1",
+            ghToken: "gh_xxx",
+            bunCacheDir: "/cache",
+            worktreeDir: "/w",
+            repoRoot: "/r",
+            containerName: "c",
+            devServers: [],
+            publishDevPort: false,
+            statusFile: ".dmn-status.json",
+            verdictFile: ".dmn-review-verdict",
+            skills: [],
+        });
+        expect(cmd).toContain(
+            "/home/u/.codex/auth.json:/tmp/codex-host-auth.json:ro",
+        );
     });
 
     test("threads codex executor.effort and executor.model through to env vars", () => {
@@ -130,6 +156,7 @@ describe("createExecutor", () => {
             publishDevPort: false,
             statusFile: ".dmn-status.json",
             verdictFile: ".dmn-review-verdict",
+            skills: [],
         });
         expect(cmd).toContain("CODEX_EFFORT=medium");
         expect(cmd).toContain("CODEX_MODEL=gpt-5");

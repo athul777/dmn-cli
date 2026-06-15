@@ -19,6 +19,10 @@ clean machine through "Plexx PR #42 just merged itself."
   `CLAUDE_CODE_OAUTH_TOKEN`. Without it the container falls back to the
   read-only mounted `~/.claude` config — short tasks usually survive, long
   runs can stall on token refresh.
+- **Codex ChatGPT auth** (when using `executor: { type: "codex" }`). Run
+  `codex login` on the host, confirm with `codex login status`, and export
+  `CODEX_AUTH_FILE="$HOME/.codex/auth.json"`. `OPENAI_API_KEY` is optional
+  and should only be set when intentionally using API billing.
 - Optional: **`GH_TOKEN`** environment variable. When unset, dmn shells out
   to `gh auth token` to resolve one.
 
@@ -27,8 +31,14 @@ A typical shell rc looks like:
 ```bash
 export LINEAR_API_TOKEN="lin_api_…"
 export CLAUDE_CODE_OAUTH_TOKEN="…"
+export CODEX_AUTH_FILE="$HOME/.codex/auth.json"
+# Optional API-key fallback only if intentionally using API billing:
+# export OPENAI_API_KEY="sk-..."
 # GH_TOKEN intentionally unset — dmn will use `gh auth token` instead
 ```
+
+The Linear token and GitHub CLI requirements are unchanged for both
+Claude Code and Codex executors.
 
 ## One-time host setup
 
@@ -45,6 +55,7 @@ docker tag  ghcr.io/athul777/dmn-runner-base-claude:v0.1 dmn-runner-base-claude:
 # Fallback: build from source (~5–10 min, ~2.0 GB the first time)
 # docker build -t dmn-runner-common dmn-runner-common/
 # docker build -t dmn-runner-base-claude dmn-runner-base-claude/
+# docker build -t dmn-runner-base-codex dmn-runner-base-codex/
 ```
 
 `dmn-runner-common` is the universal base (Ubuntu, gh, Bun, the
@@ -55,6 +66,8 @@ that share the same common base. The published `dmn-runner-base-claude`
 already contains the common layer, so a `docker pull` of just that image
 is enough — you do not need to also pull `dmn-runner-common` separately.
 You only rebuild the common layer when its `Dockerfile` changes locally.
+When changing Codex executor or auth behavior, rebuild
+`dmn-runner-base-codex` before smoke testing.
 
 ## Onboarding a new consumer project
 

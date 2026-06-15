@@ -2,11 +2,11 @@
 # `codex` CLI on top of `dmn-runner-common`. Project runners extend this
 # image with `FROM dmn-runner-base-codex` + any per-project tooling.
 #
-# Auth: pass OPENAI_API_KEY as an env var. Unlike Claude Code there is
-# no host-side config file equivalent to ~/.claude.json that the
-# orchestrator needs to mount — Codex reads its API key purely from
-# the environment, which simplifies the host-side wiring at the cost
-# of requiring the operator to provision the key as a literal env var.
+# Auth: prefer ChatGPT-plan login state from the host's
+# ~/.codex/auth.json, mounted by the orchestrator at
+# /tmp/codex-host-auth.json:ro and copied by the entrypoint into
+# /home/dmn/.codex/auth.json. OPENAI_API_KEY remains supported as the
+# API-billing fallback.
 
 FROM dmn-runner-common
 

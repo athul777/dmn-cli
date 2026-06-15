@@ -34,18 +34,30 @@ holds session credentials and plugin state. The orchestrator passes both
 because long runs may exhaust the OAuth token mid-task and Claude needs
 to refresh it against the host-side config file.
 
-**Codex** is API-key only (`OPENAI_API_KEY`). No host-side config file
-to mount. The orchestrator's `executor.openaiApiKey` knob is the
-entire auth surface.
+**Codex** supports two host auth paths in dmn:
+
+- ChatGPT-plan login state from `~/.codex/auth.json`, created by
+  `codex login`. The host can point dmn at it explicitly with
+  `CODEX_AUTH_FILE`, or dmn will use `$HOME/.codex/auth.json` when that
+  file exists.
+- API billing through `OPENAI_API_KEY`, preserved as a fallback for
+  operators who intentionally want key-based usage.
+
+When a Codex auth file is available, the orchestrator mounts it
+read-only at `/tmp/codex-host-auth.json`. The Codex runner entrypoint
+copies it into `/home/dmn/.codex/auth.json` before `codex exec` so the
+CLI sees the same state shape it expects from `codex login`, without
+requiring browser interaction inside the container.
 
 **What the abstraction grew:** `ExecutorEnv` was extended with
-`openaiApiKey` as a peer to `claudeOauthToken`. The orchestrator threads
-both in unconditionally; the per-executor factory picks the one it
-needs and ignores the other. Future executors that need a third kind of
-secret will keep growing `ExecutorEnv`. We considered a generic
-`secrets: Record<string, string>` field but rejected it — the typed
-field names are part of the contract between cli.ts and the executor
-factory, and a bag of strings would push that contract into runtime.
+`codexAuthFile` and `openaiApiKey` as peers to `claudeOauthToken`. The
+orchestrator threads executor-specific runtime auth in unconditionally;
+the per-executor factory picks the values it needs and ignores the
+others. Future executors that need a third kind of secret will keep
+growing `ExecutorEnv`. We considered a generic `secrets:
+Record<string, string>` field but rejected it — the typed field names
+are part of the contract between cli.ts and the executor factory, and a
+bag of strings would push that contract into runtime.
 
 ### 3. MCP config format differs
 
@@ -101,15 +113,40 @@ abstraction would only add ceremony.
 This PR ships the code, base image, templates, and tests. Driving a
 real Linear issue from queued → done with Codex requires:
 
-1. An `OPENAI_API_KEY` on the host (`export OPENAI_API_KEY=sk-...`).
-2. The codex base image built: `docker build -t dmn-runner-base-codex
+1. Host Codex login state:
+
+   ```bash
+   codex login
+   codex login status
+   export CODEX_AUTH_FILE="$HOME/.codex/auth.json"
+   ```
+
+   `OPENAI_API_KEY` remains optional as an API-billing fallback.
+2. The Codex base image built: `docker build -t dmn-runner-base-codex
    dmn-runner-base-codex/` (after building `dmn-runner-common`).
 3. A project config with `executor: { type: "codex", model: "gpt-5" }`.
 4. `dmn init` in the consumer repo (renders prompts to
    `.dmn/prompts/`).
-5. `dmn run <issue-id>` to drive a real issue through the workflow.
+5. `dmn run --dry-run <issue-id>` to confirm the docker argv includes
+   placeholder Codex auth-file/API-key wiring without real secrets.
+6. A container auth smoke test after rebuilding the image:
 
-The orchestrator itself does not gatekeep on `OPENAI_API_KEY`
-availability beyond logging a warning — the runner container surfaces
-the auth failure through the status file the same way any other
-in-container failure would.
+   ```bash
+   docker run --rm \
+     -e DMN_CODEX_LOGIN_STATUS_ONLY=1 \
+     -v "$CODEX_AUTH_FILE:/tmp/codex-host-auth.json:ro" \
+     dmn-runner-base-codex
+   ```
+
+   The command should report the ChatGPT login status without
+   `OPENAI_API_KEY` set.
+7. A minimal non-mutating `codex exec` prompt in a throwaway workspace
+   using the rebuilt runner, proving headless execution works with the
+   copied auth file alone.
+8. `dmn run <issue-id>` to drive a real issue through the workflow.
+
+The orchestrator itself does not gatekeep on Codex auth availability
+beyond logging a warning when neither a ChatGPT auth file nor
+`OPENAI_API_KEY` is available — the runner container surfaces any auth
+failure through the status file the same way any other in-container
+failure would.
