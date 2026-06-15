@@ -59,7 +59,23 @@ executor entrypoint script handles the format conversion. The
 the entrypoint generates the real TOML at container start, folding in
 `LINEAR_API_KEY` from the environment.
 
-### 4. Effort/model env var names
+### 4. Project-local commands, skills, and agents are prompt-readable
+
+Claude Code can discover project-local slash commands and skills from
+`.claude/commands/`, `.claude/skills/`, and `.claude/agents/`. Codex receives a
+single prompt string from `.dmn/prompts/`; it will not automatically treat
+`/review`, `/post-session`, or `@agent-qa-lead` as invokable commands.
+
+**What the abstraction grew:** nothing yet. The Codex templates must carry
+the workflow rules they need directly, and when a project-specific workflow
+is important the prompt tells Codex to read the relevant `.codex/commands/`,
+`.codex/skills/`, or `.codex/agents/` file and follow it manually. Consumer
+repos can mirror their `.claude` assets into the corresponding `.codex`
+directories for Codex-facing discovery, with `.claude/...` retained as a
+compatibility fallback. This is why the Codex review prompt mirrors the mature
+Claude review-container flow instead of assuming `/review-container` exists.
+
+### 5. Effort/model env var names
 
 We renamed `CLAUDE_EFFORT` / `CLAUDE_MODEL` to `CODEX_EFFORT` /
 `CODEX_MODEL` rather than reuse the names. Rationale: a future workflow

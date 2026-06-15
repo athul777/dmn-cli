@@ -66,7 +66,8 @@ Linear+GitHub+PR-cycle project benefits from:
 - Verdict-file write convention.
 - Augmentative-conflict-resolution heuristic — the canonical example. The heuristic
   is identical for every project; only the post-rebase check commands change.
-- Mechanical gates: test, typecheck/lint, diff-scope match.
+- Mechanical gates: issue-scoped validation/test commands, typecheck/lint,
+  diff-scope match.
 
 Project-specific stuff (onion architecture, CRDT tier isolation, framework
 conventions, structural docs, etc.) lives in each repo's `CLAUDE.md` and surfaces

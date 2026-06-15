@@ -104,19 +104,23 @@ When in doubt about a finding, write it up. Spurious feedback is cheap; missed d
 
 4. **Mechanical gates — run BEFORE judgment review.**
 
-   These are deterministic; if any of them fails, the review verdict is "changes needed" regardless of how the rest of the diff reads. Failing a mechanical gate burns no review time and short-circuits the rest of step 4 — bundle the failure into the feedback round and skip to step 5.
+   These are deterministic, but they are scoped by the issue. A validation command that the issue explicitly says is not required is not part of the hard gate.
 
-   1. **Test gate.** From the worktree root:
-      ```bash
-      {{TEST_CMD}}
-      ```
-      Any failing test is a hard reject.
+   1. **Issue validation/test gate.** From the worktree root:
+      - Read the issue's `### Validation` and `### Test Requirements` sections.
+      - Run every runnable automated command listed there, exactly as written.
+      - If those sections explicitly say a full suite is not required for a docs-only, config-only, or manual-only task, do not run `{{TEST_CMD}}` as a hard gate.
+      - If no runnable validation/test command is listed and the issue does not explicitly waive automated tests, run the configured fallback:
+        ```bash
+        {{TEST_CMD}}
+        ```
+      Any failing issue-scoped validation command is a hard reject. A fallback `{{TEST_CMD}}` failure is a hard reject only when it touches the PR's files, package, or acceptance criteria; otherwise surface it as a pre-existing/project-wide failure without blocking the PR.
 
    2. **Typecheck/lint gate.** From the worktree root:
       ```bash
       {{LINT_CMD}}
       ```
-      Any error-level diagnostic is a hard reject. Warnings are findings to surface in the feedback but not auto-rejecting.
+      Any error-level diagnostic in the PR's files, package, or acceptance criteria is a hard reject. Clearly unrelated pre-existing diagnostics should be surfaced without blocking the PR. Warnings are findings to surface in the feedback but not auto-rejecting.
 
    3. **Diff-scope match.** The issue's `### Files to Modify` and `### Files to Create` sections are the **authorized scope** of the PR. Compare them against the PR's actual diff:
       ```bash

@@ -50,7 +50,7 @@ any human intervention. There is no human watching this session.
    - Files to Create
    - Architecture Constraints
    - What NOT to Implement
-   - Test Requirements
+   - Test Requirements / Validation
    - Prerequisites (verify these are merged)
    - Branching Instructions (if present — may override the default
      base branch of `{{BASE_BRANCH_DESC}}`)
@@ -61,8 +61,9 @@ any human intervention. There is no human watching this session.
    - ORIENT by reading all files listed in Key Files to Read First.
    - IMPLEMENT per the Requirements and Acceptance Criteria — do not
      over-build, do not under-build.
-   - TEST by running the specific test files called out in Test
-     Requirements. Use `{{TEST_CMD}}` for the full suite.
+   - TEST by running the runnable commands called out in Test Requirements
+     or Validation. Use `{{TEST_CMD}}` only when the issue asks for the full
+     suite or gives no scoped automated validation command.
    - DOCS — update decision log / architecture docs in the same commit
      as the code if architectural decisions were made.
    - COMMIT — `{{COMMIT_FORMAT}}` (one-line subject only, no body, no
@@ -85,6 +86,15 @@ any human intervention. There is no human watching this session.
      ```
    - STATUS — update the Linear issue to `In Review` via the
      `linear-server` MCP.
+
+   If AGENTS.md or CLAUDE.md requires a project-local command, skill, or agent
+   (for example `/post-session`, `post-session`, or `@agent-qa-lead`), Codex
+   cannot invoke Claude's slash-command/agent system directly. Read the
+   corresponding local Codex source first, such as
+   `.codex/commands/<name>.md`, `.codex/skills/<name>/SKILL.md`, or
+   `.codex/agents/<name>.md`, and follow the workflow manually before moving
+   to the next step. If the `.codex` copy is missing, fall back to the matching
+   `.claude/...` source.
 
 4. **Respect exclusions.** If the issue has a "What NOT to Implement"
    section, do not build those features regardless of how related they

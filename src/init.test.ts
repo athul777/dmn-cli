@@ -137,6 +137,8 @@ describe("renderTemplate", () => {
         expect(out).toContain("PLX-XX prefix"); // {{TEAM_KEY}}-XX prefix wording
         expect(out).toContain("bun test"); // testCmd
         expect(out).toContain("bun run check"); // lintCmd
+        expect(out).toContain("Validation"); // issue-scoped validation gate
+        expect(out).toContain("do not run `bun test` as a hard gate");
         expect(out).not.toContain("{{");
     });
 
@@ -289,11 +291,28 @@ export default config;
             join(tempDir, ".dmn/prompts/implement.md"),
             "utf-8",
         );
+        const review = await fs.readFile(
+            join(tempDir, ".dmn/prompts/review.md"),
+            "utf-8",
+        );
         // The {{...}} placeholders should have been substituted at init time
         // but the ${TASK_IDENTIFIER} bash-style placeholder must survive
         // because the runner entrypoint substitutes it at container start.
         expect(implement).not.toContain("{{");
         expect(implement).toContain("${TASK_IDENTIFIER}");
+        expect(implement).toContain("Test Requirements / Validation");
+        expect(implement).toContain("cannot invoke Claude's slash-command/agent system");
+        expect(implement).toContain(".codex/skills/<name>/SKILL.md");
+        expect(implement).toContain(".codex/agents/<name>.md");
+        expect(review).not.toContain("{{");
+        expect(review).toContain("${TASK_IDENTIFIER}");
+        expect(review).toContain("augmentative auto-resolve");
+        expect(review).toContain("do not run `bun test`");
+        expect(review).toContain("as a hard gate");
+        expect(review).toContain("cannot invoke Claude's slash-command/agent system");
+        expect(review).toContain(".codex/skills/<name>/SKILL.md");
+        expect(review).toContain(".codex/agents/<name>.md");
+        expect(review).not.toContain("Do not attempt rebase auto-resolve");
     });
 
     test("missing dmn.config.ts returns 1 with a pointer to the example template", async () => {

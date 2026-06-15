@@ -55,7 +55,7 @@ This session runs **headless and unattended** inside a Docker container. There i
    - Files to Create
    - Architecture Constraints
    - What NOT to Implement
-   - Test Requirements
+   - Test Requirements / Validation
    - Prerequisites (verify these are merged)
    - Branching Instructions (if present — may override default {{BASE_BRANCH_DESC}})
 
@@ -64,7 +64,9 @@ This session runs **headless and unattended** inside a Docker container. There i
    - BRANCH via worktree using the issue slug; the worktree-add starts the new branch from `origin/{{BASE_BRANCH_NAME}}` tip, so the new branch is current with origin without any rebase from the primary checkout.
    - ORIENT by reading all files listed in Key Files to Read First
    - IMPLEMENT per the Requirements and Acceptance Criteria — do not over-build, do not under-build
-   - TEST by running the specific test files called out in Test Requirements
+   - TEST by running the runnable commands called out in Test Requirements
+     or Validation. Use `{{TEST_CMD}}` only when the issue asks for the full
+     suite or gives no scoped automated validation command.
    - DOCS — update decision log / architecture docs if needed (same commit as code)
    - COMMIT — `{{COMMIT_FORMAT}}` (one-line subject, no body, no Co-Authored-By)
    - PUSH — `git push -u origin <issue-slug>`
