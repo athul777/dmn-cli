@@ -1,7 +1,7 @@
 // Executor factory. Maps `config.executor.type` to a concrete
 // AgentExecutor instance, threading runtime auth (Claude OAuth token,
-// etc.) in from the env. Centralised here so cli.ts has a single seam to
-// call when picking up a task.
+// Codex ChatGPT auth file, etc.) in from the env. Centralised here so
+// cli.ts has a single seam to call when picking up a task.
 
 import type { DmnConfig, ExecutorConfig } from "../config.ts";
 import { createClaudeCodeExecutor } from "./claude-code.ts";
@@ -15,8 +15,11 @@ export type ExecutorEnv = {
     claudeOauthToken?: string;
     claudeConfigFile?: string;
     /** Forwarded into the Codex executor as the OPENAI_API_KEY env var
-     *  on the runner container. Required for codex-executor live runs. */
+     *  on the runner container. API-billing fallback for codex runs. */
     openaiApiKey?: string;
+    /** Host path to Codex's ChatGPT login auth file. Mounted read-only into
+     *  the runner and copied into /home/dmn/.codex/auth.json. */
+    codexAuthFile?: string;
 };
 
 /** Default executor type when DmnConfig.executor is unset — preserves
@@ -44,6 +47,7 @@ export function createExecutor(
                 model: ec.model,
                 effort: ec.effort,
                 openaiApiKey: env.openaiApiKey,
+                codexAuthFile: env.codexAuthFile,
             });
         default: {
             // Exhaustiveness check — when a new executor type is added to
