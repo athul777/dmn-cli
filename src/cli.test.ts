@@ -1,8 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { promises as fs } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { _setConfigForTests, type DmnConfig } from "./config.ts";
-import { buildDryRunDockerArgs, versionText } from "./cli.ts";
+import {
+    buildDryRunDockerArgs,
+    resolveCodexAuthFile,
+    versionText,
+} from "./cli.ts";
 
 const BASE_CONFIG: DmnConfig = {
     projectName: "plexx",
@@ -102,6 +107,61 @@ describe("buildDryRunDockerArgs", () => {
         expect(argv).toContain("GH_TOKEN=<gh-token>");
         expect(argv).toContain("LINEAR_API_KEY=<linear-api-key>");
         expect(argv).toContain("CLAUDE_CODE_OAUTH_TOKEN=<claude-code-oauth-token>");
+    });
+
+    test("codex dry-run shows placeholder auth-file and API-key wiring without a real auth path", () => {
+        const config: DmnConfig = {
+            ...BASE_CONFIG,
+            executor: { type: "codex", model: "gpt-5", effort: "high" },
+        };
+        _setConfigForTests(config);
+        const argv = buildDryRunDockerArgs(config, "PLX-42", {
+            repoRoot: "/repo",
+        });
+        expect(argv).toContain(
+            "<codex-auth-file>:/tmp/codex-host-auth.json:ro",
+        );
+        expect(argv).toContain("OPENAI_API_KEY=<openai-api-key>");
+        expect(argv).toContain("CODEX_MODEL=gpt-5");
+        expect(argv).toContain("CODEX_EFFORT=high");
+        expect(argv.some((s) => s.includes(".codex/auth.json"))).toBe(false);
+    });
+});
+
+describe("resolveCodexAuthFile", () => {
+    test("uses CODEX_AUTH_FILE when it points to an existing file", async () => {
+        const dir = await fs.mkdtemp(join(tmpdir(), "dmn-codex-auth-"));
+        const authFile = join(dir, "auth.json");
+        await fs.writeFile(authFile, "{}");
+        expect(await resolveCodexAuthFile({ CODEX_AUTH_FILE: authFile }, dir))
+            .toEqual({ authFile });
+        await fs.rm(dir, { recursive: true, force: true });
+    });
+
+    test("reports a missing explicit CODEX_AUTH_FILE without falling back", async () => {
+        const dir = await fs.mkdtemp(join(tmpdir(), "dmn-codex-auth-"));
+        const missing = join(dir, "missing.json");
+        const defaultAuth = join(dir, ".codex", "auth.json");
+        await fs.mkdir(join(dir, ".codex"), { recursive: true });
+        await fs.writeFile(defaultAuth, "{}");
+        expect(await resolveCodexAuthFile({ CODEX_AUTH_FILE: missing }, dir))
+            .toEqual({ missingExplicitAuthFile: missing });
+        await fs.rm(dir, { recursive: true, force: true });
+    });
+
+    test("falls back to $HOME/.codex/auth.json when it exists", async () => {
+        const dir = await fs.mkdtemp(join(tmpdir(), "dmn-codex-auth-"));
+        const authFile = join(dir, ".codex", "auth.json");
+        await fs.mkdir(join(dir, ".codex"), { recursive: true });
+        await fs.writeFile(authFile, "{}");
+        expect(await resolveCodexAuthFile({}, dir)).toEqual({ authFile });
+        await fs.rm(dir, { recursive: true, force: true });
+    });
+
+    test("returns no auth file when neither source exists", async () => {
+        const dir = await fs.mkdtemp(join(tmpdir(), "dmn-codex-auth-"));
+        expect(await resolveCodexAuthFile({}, dir)).toEqual({});
+        await fs.rm(dir, { recursive: true, force: true });
     });
 });
 

@@ -23,6 +23,7 @@ const baseImplementArgs: ExecutorTaskArgs = {
     publishDevPort: true,
     statusFile: ".dmn-status.json",
     verdictFile: ".dmn-review-verdict",
+    skills: [],
 };
 
 describe("buildCodexDockerRunArgs — implement task", () => {
@@ -37,10 +38,17 @@ describe("buildCodexDockerRunArgs — implement task", () => {
         expect(cmd).toContain(
             `${baseImplementArgs.bunCacheDir}:/home/dmn/.bun/install/cache`,
         );
-        // Codex has no host-side config file equivalent to ~/.claude.json —
-        // assert the mount is absent so a future regression that copies the
-        // claude mount in by accident fails loudly.
         expect(cmd.some((s) => s.includes("claude-host-config"))).toBe(false);
+        expect(cmd.some((s) => s.includes("codex-host-auth"))).toBe(false);
+    });
+
+    test("mounts the host Codex auth file read-only when provided", () => {
+        const cmd = buildCodexDockerRunArgs(baseImplementArgs, {
+            codexAuthFile: "/Users/athul/.codex/auth.json",
+        });
+        expect(cmd).toContain(
+            "/Users/athul/.codex/auth.json:/tmp/codex-host-auth.json:ro",
+        );
     });
 
     test("publishes 5173:5173 when publishDevPort is true and devServers is empty", () => {
@@ -175,6 +183,17 @@ describe("buildCodexDockerRunArgs — implement task", () => {
         const cmd = buildCodexDockerRunArgs(baseImplementArgs, {
             openaiApiKey: "sk-openai-xxx",
         });
+        expect(cmd).toContain("OPENAI_API_KEY=sk-openai-xxx");
+    });
+
+    test("allows ChatGPT auth file and OPENAI_API_KEY fallback together", () => {
+        const cmd = buildCodexDockerRunArgs(baseImplementArgs, {
+            codexAuthFile: "/Users/athul/.codex/auth.json",
+            openaiApiKey: "sk-openai-xxx",
+        });
+        expect(cmd).toContain(
+            "/Users/athul/.codex/auth.json:/tmp/codex-host-auth.json:ro",
+        );
         expect(cmd).toContain("OPENAI_API_KEY=sk-openai-xxx");
     });
 
@@ -393,11 +412,15 @@ describe("createCodexExecutor", () => {
     test("buildRunArgs threads the executor's codex opts into the env", () => {
         const ex = createCodexExecutor({
             openaiApiKey: "sk-openai-xxx",
+            codexAuthFile: "/Users/athul/.codex/auth.json",
             effort: "high",
             model: "gpt-5",
         });
         const cmd = ex.buildRunArgs(baseImplementArgs);
         expect(cmd).toContain("OPENAI_API_KEY=sk-openai-xxx");
+        expect(cmd).toContain(
+            "/Users/athul/.codex/auth.json:/tmp/codex-host-auth.json:ro",
+        );
         expect(cmd).toContain("CODEX_EFFORT=high");
         expect(cmd).toContain("CODEX_MODEL=gpt-5");
     });

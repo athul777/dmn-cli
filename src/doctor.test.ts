@@ -36,6 +36,7 @@ function makeDeps(overrides: DepsOverrides = {}): DoctorDeps {
         ensureWritable: async (): Promise<CheckOutcome> => ({ ok: true }),
         verifyLinearTeam: async (): Promise<CheckOutcome> => ({ ok: true }),
         resolveGhToken: async () => "ghp_test",
+        fileExists: async () => false,
         env: {
             LINEAR_API_TOKEN: "lin_test",
             CLAUDE_CODE_OAUTH_TOKEN: "claude_test",
@@ -203,6 +204,108 @@ describe("runChecks", () => {
         const c = byName(checks, "CLAUDE_CODE_OAUTH_TOKEN");
         expect(c.status).toBe("warn");
         expect(exitCode(checks)).toBe(0);
+    });
+
+    test("codex auth passes when CODEX_AUTH_FILE points to a readable file", async () => {
+        const deps = makeDeps({
+            loadConfig: async () => ({
+                ...BASE_CONFIG,
+                executor: { type: "codex" },
+            }),
+            listDockerImages: async () => ({
+                images: ["demo-runner", "dmn-runner-base-codex"],
+            }),
+            env: {
+                LINEAR_API_TOKEN: "lin_test",
+                CODEX_AUTH_FILE: "/home/test/.codex/auth.json",
+            },
+            fileExists: async (path) => path === "/home/test/.codex/auth.json",
+        });
+        const checks = await runChecks(deps);
+        const c = byName(checks, "Codex auth");
+        expect(c.status).toBe("pass");
+        expect(c.message).toContain("CODEX_AUTH_FILE");
+        expect(exitCode(checks)).toBe(0);
+    });
+
+    test("codex auth passes when default $HOME/.codex/auth.json exists", async () => {
+        const deps = makeDeps({
+            loadConfig: async () => ({
+                ...BASE_CONFIG,
+                executor: { type: "codex" },
+            }),
+            listDockerImages: async () => ({
+                images: ["demo-runner", "dmn-runner-base-codex"],
+            }),
+            env: { LINEAR_API_TOKEN: "lin_test" },
+            fileExists: async (path) => path === "/home/test/.codex/auth.json",
+        });
+        const checks = await runChecks(deps);
+        const c = byName(checks, "Codex auth");
+        expect(c.status).toBe("pass");
+        expect(c.message).toContain("$HOME/.codex/auth.json");
+        expect(exitCode(checks)).toBe(0);
+    });
+
+    test("codex auth passes with OPENAI_API_KEY fallback", async () => {
+        const deps = makeDeps({
+            loadConfig: async () => ({
+                ...BASE_CONFIG,
+                executor: { type: "codex" },
+            }),
+            listDockerImages: async () => ({
+                images: ["demo-runner", "dmn-runner-base-codex"],
+            }),
+            env: {
+                LINEAR_API_TOKEN: "lin_test",
+                OPENAI_API_KEY: "sk-openai-xxx",
+            },
+        });
+        const checks = await runChecks(deps);
+        const c = byName(checks, "Codex auth");
+        expect(c.status).toBe("pass");
+        expect(c.message).toContain("OPENAI_API_KEY");
+        expect(exitCode(checks)).toBe(0);
+    });
+
+    test("codex auth missing all sources is a warn, not a fail", async () => {
+        const deps = makeDeps({
+            loadConfig: async () => ({
+                ...BASE_CONFIG,
+                executor: { type: "codex" },
+            }),
+            listDockerImages: async () => ({
+                images: ["demo-runner", "dmn-runner-base-codex"],
+            }),
+            env: { LINEAR_API_TOKEN: "lin_test" },
+        });
+        const checks = await runChecks(deps);
+        const c = byName(checks, "Codex auth");
+        expect(c.status).toBe("warn");
+        expect(c.message).toContain("codex login");
+        expect(exitCode(checks)).toBe(0);
+    });
+
+    test("codex auth falls back to OPENAI_API_KEY when CODEX_AUTH_FILE is missing", async () => {
+        const deps = makeDeps({
+            loadConfig: async () => ({
+                ...BASE_CONFIG,
+                executor: { type: "codex" },
+            }),
+            listDockerImages: async () => ({
+                images: ["demo-runner", "dmn-runner-base-codex"],
+            }),
+            env: {
+                LINEAR_API_TOKEN: "lin_test",
+                CODEX_AUTH_FILE: "/missing/auth.json",
+                OPENAI_API_KEY: "sk-openai-xxx",
+            },
+        });
+        const checks = await runChecks(deps);
+        const c = byName(checks, "Codex auth");
+        expect(c.status).toBe("pass");
+        expect(c.message).toContain("OPENAI_API_KEY");
+        expect(c.message).toContain("missing file");
     });
 
     test("warn alone keeps exit code 0 while any fail flips it to 1", async () => {
