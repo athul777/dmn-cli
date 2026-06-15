@@ -100,11 +100,16 @@ fi
 # `set +e`) does not classify a normal codex failure as a runner crash.
 # Flags:
 #   exec              — non-interactive single-shot mode
-#   --full-auto       — apply edits without prompting
+#   --dangerously-bypass-approvals-and-sandbox
+#                     — apply edits without prompting and without Codex's
+#                       inner bubblewrap sandbox. The Docker runner is the
+#                       sandbox boundary; trying to nest Codex's Linux
+#                       namespace sandbox inside this container fails on
+#                       runtimes without unprivileged user namespaces.
 #   --skip-git-repo-check — /workspace is a worktree, not a top-level repo
 #   -m / -c           — model selector / reasoning effort (when set)
 EXIT_CODE=0
-CODEX_ARGS=("exec" "--full-auto" "--skip-git-repo-check")
+CODEX_ARGS=("exec" "--dangerously-bypass-approvals-and-sandbox" "--skip-git-repo-check")
 if [ -n "${CODEX_MODEL:-}" ]; then
   CODEX_ARGS+=("-m" "$CODEX_MODEL")
 fi
