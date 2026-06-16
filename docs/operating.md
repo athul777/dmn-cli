@@ -35,13 +35,15 @@ export CLAUDE_CODE_OAUTH_TOKEN="…"
 ```bash
 cd ~/Developer/projects/dmn
 bun install
-bun test                                 # confirm the 153-test baseline is green
+bun test                                 # confirm the suite is green
 bun link                                 # registers `dmn` on PATH
 
 # Preferred: pull the prebuilt base images from GHCR. The orchestrator
 # resolves them by local tag, so retag after pulling.
-docker pull ghcr.io/athul777/dmn-runner-base-claude:v0.1
-docker tag  ghcr.io/athul777/dmn-runner-base-claude:v0.1 dmn-runner-base-claude:latest
+docker pull ghcr.io/athul777/dmn-runner-base-claude:v1.0.4
+docker tag  ghcr.io/athul777/dmn-runner-base-claude:v1.0.4 dmn-runner-base-claude:latest
+docker pull ghcr.io/athul777/dmn-runner-base-codex:v1.0.4
+docker tag  ghcr.io/athul777/dmn-runner-base-codex:v1.0.4 dmn-runner-base-codex:latest
 # Fallback: build from source (~5–10 min, ~2.0 GB the first time)
 # docker build -t dmn-runner-common dmn-runner-common/
 # docker build -t dmn-runner-base-claude dmn-runner-base-claude/
@@ -50,10 +52,11 @@ docker tag  ghcr.io/athul777/dmn-runner-base-claude:v0.1 dmn-runner-base-claude:
 `dmn-runner-common` is the universal base (Ubuntu, gh, Bun, the
 dispatcher script that mounts host config into the container) shared
 by every executor. `dmn-runner-base-claude` layers Anthropic's `claude`
-CLI on top; future executors (Codex, Aider, …) ship as sibling images
-that share the same common base. The published `dmn-runner-base-claude`
-already contains the common layer, so a `docker pull` of just that image
-is enough — you do not need to also pull `dmn-runner-common` separately.
+CLI on top; `dmn-runner-base-codex` layers OpenAI's `codex` CLI on top.
+Future executors ship as sibling images that share the same common base.
+The published per-executor base images already contain the common layer,
+so a `docker pull` of the image you use is enough — you do not need to
+also pull `dmn-runner-common` separately.
 You only rebuild the common layer when its `Dockerfile` changes locally.
 
 ## Onboarding a new consumer project
@@ -221,8 +224,8 @@ that wouldn't have produced runnable work anyway. `dmn run --lint` and
 ```bash
 # Host setup (once)
 cd ~/Developer/projects/dmn && bun link
-docker pull ghcr.io/athul777/dmn-runner-base-claude:v0.1
-docker tag  ghcr.io/athul777/dmn-runner-base-claude:v0.1 dmn-runner-base-claude:latest
+docker pull ghcr.io/athul777/dmn-runner-base-claude:v1.0.4
+docker tag  ghcr.io/athul777/dmn-runner-base-claude:v1.0.4 dmn-runner-base-claude:latest
 cd ~/Developer/projects/portfolio/plexx && docker build -t plexx-runner .plexx-runner/
 
 # Env (in your shell rc)
@@ -255,8 +258,8 @@ directory for the canonical command list and flags. Commands documented
 here:
 
 - `dmn init [--force]`
-- `dmn run <task-id> [<task-id>...] [--dry-run] [--lint]`
-- `dmn run-phase <linear-project-id> [--dry-run] [--lint]`
+- `dmn run <task-id> [<task-id>...] [--dry-run] [--lint] [--implement-executor <type>] [--review-executor <type>]`
+- `dmn run-phase <linear-project-id> [--dry-run] [--lint] [--implement-executor <type>] [--review-executor <type>]`
 - `dmn status`
 - `dmn halt`
 - `dmn kill <task-id>`

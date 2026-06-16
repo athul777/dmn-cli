@@ -6,18 +6,16 @@
 # case the orchestrator re-runs the implement step on the same worktree
 # (a "revision") up to `max_revisions` times before escalating.
 #
-# `prompt_template` names point at the rendered slash-command files
-# under `.claude/commands/<name>.md` inside the worktree (see
-# `dmn init` and `templates/agents/claude-code/`).
+# `agent_executor` names the default executor for the step when
+# `dmn.config.ts` does not force one globally and the CLI does not pass a
+# per-role override. `prompt_template` is still executor-specific: Claude
+# Code reads `.claude/commands/<name>.md`; Codex reads `.dmn/prompts/*.md`
+# selected by task type in its entrypoint.
 #
-# v1 caveat: `agent_executor` and `prompt_template` are parsed and
-# validated but not dispatched on — the container entrypoint still
-# selects the prompt by step success_criteria (implement vs review)
-# and the AgentExecutor binding is set at the CLI layer, not per-step.
-# Writing a workflow that names a different prompt or executor will
-# parse cleanly but quietly fall back to the bundled implement/review
-# behavior. POR-209 (AgentExecutor) and a future prompt-dispatch issue
-# turn these fields into real wiring.
+# CLI overrides win for one run:
+#   dmn run EX-1 --implement-executor codex --review-executor claude-code
+# Add --implement-runner-image / --review-runner-image when those steps
+# need different project-specific Docker images.
 #
 # Skills (POR-208): each step declares which Skill records to attach via
 # `skills: [name1, name2]`. Each name is resolved against `.dmn/skills/`

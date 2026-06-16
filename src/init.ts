@@ -1,12 +1,12 @@
-// `dmn init` — render the implement-container and review-container slash-
-// command templates from the dmn package into the consumer's `.claude/commands/`
-// directory, with `{{PLACEHOLDER}}` substitutions sourced from the consumer's
-// `dmn.config.ts`. Local file operation only; no network, no docker, no shared-
-// state lock.
+// `dmn init` — render the bundled agent prompt templates into the consumer's
+// repo, with `{{PLACEHOLDER}}` substitutions sourced from the consumer's
+// `dmn.config.ts`. Claude Code templates land under `.claude/commands/`;
+// Codex templates land under `.dmn/prompts/`. Local file operation only; no
+// network, no docker, no shared-state lock.
 
 import { promises as fs } from "node:fs";
 import { dirname, join } from "node:path";
-import { type DmnConfig, loadConfig } from "./config.ts";
+import { type DmnConfig, type ExecutorConfig, loadConfig } from "./config.ts";
 import { createExecutor } from "./executor/index.ts";
 
 type Argv = {
@@ -21,6 +21,11 @@ function templatePackDir(templatePack: string): string {
     // to <package>/src regardless of the caller's cwd.
     return join(import.meta.dir, "..", "templates", "agents", templatePack);
 }
+
+const TEMPLATE_EXECUTOR_TYPES: readonly ExecutorConfig["type"][] = [
+    "claude-code",
+    "codex",
+];
 
 /**
  * Substitute every `{{PLACEHOLDER}}` in `template` using values derived from
@@ -78,8 +83,7 @@ export function renderTemplate(template: string, config: DmnConfig): string {
 }
 
 /**
- * Render the dmn slash-command templates into the consumer's
- * `.claude/commands/` directory.
+ * Render the dmn prompt templates into the consumer repo.
  *
  *   - opt-out (`config.template === 'opt-out'`): skip rendering entirely.
  *   - fresh: write each rendered file under .claude/commands/.
@@ -103,23 +107,27 @@ export async function init(
 
     if (config.template === "opt-out") {
         console.log(
-            "[dmn init] template: 'opt-out' — skipping .claude/commands/ render. Author your own implement-container.md and review-container.md.",
+            "[dmn init] template: 'opt-out' — skipping prompt render. Author your own executor prompt files.",
         );
         return 0;
     }
 
     const force = argv.flags.has("--force");
-    const executor = createExecutor(config);
-    const tDir = templatePackDir(executor.templatePack);
 
-    // The manifest is executor-owned because the per-CLI output paths
-    // differ — Claude Code reads `.claude/commands/`, Codex has no
-    // equivalent and uses a generic `.dmn/prompts/` directory the
-    // codex entrypoint script reads.
-    const items = executor.templateManifest().map((m) => ({
-        src: join(tDir, m.src),
-        out: join(cwd, m.out),
-    }));
+    // Render every bundled executor pack so a single repo can run mixed
+    // workflows, e.g. Codex for implementation and Claude Code for review.
+    // The manifest is executor-owned because per-CLI output paths differ.
+    const items = TEMPLATE_EXECUTOR_TYPES.flatMap((type) => {
+        const executor = createExecutor({
+            ...config,
+            executor: { type },
+        });
+        const tDir = templatePackDir(executor.templatePack);
+        return executor.templateManifest().map((m) => ({
+            src: join(tDir, m.src),
+            out: join(cwd, m.out),
+        }));
+    });
 
     for (const { src, out } of items) {
         const template = await fs.readFile(src, "utf-8");

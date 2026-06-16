@@ -16,9 +16,11 @@ const config: DmnConfig = {
     // validate which issues belong to this project.
     linearTeamKey: "EX",
 
-    // Docker image tag the runner container is built as for this
-    // project. Built by `dmn-runner-base-claude` (POR-209) + your
-    // project's overlay; the orchestrator passes this name to `docker run`.
+    // Docker image tag the runner container is built as for this project.
+    // For a single-executor project this is your project overlay on top of
+    // `dmn-runner-base-claude` or `dmn-runner-base-codex`. Mixed runs can
+    // override this per invocation with --implement-runner-image and
+    // --review-runner-image.
     runnerImage: "example-runner",
 
     // Namespace for orchestrator-managed Linear labels. Yields
@@ -84,10 +86,13 @@ const config: DmnConfig = {
     // statusFile: ".dmn-status.json",
     // verdictFile: ".dmn-review-verdict",
 
-    // Optional executor selection. When unset, defaults to
-    // `{ type: "claude-code" }`. Set `model` / `effort` to override the
-    // claude CLI defaults. Add `imageName` only when you need to point
-    // at a custom-built variant of `dmn-runner-base-claude`.
+    // Optional global executor selection. When unset, the workflow step's
+    // `agent_executor` is used (the bundled workflow defaults to
+    // claude-code). Set `model` / `effort` to override CLI defaults.
+    // `dmn run` and `dmn run-phase` can override implementation/review
+    // settings for one invocation with --implement-executor,
+    // --review-executor, --implement-model, --review-model,
+    // --implement-effort, and --review-effort.
     // executor: { type: "claude-code", model: "claude-opus-4-7", effort: "max" },
 
     // Optional tracker selection. When unset, defaults to

@@ -23,7 +23,7 @@ interface AgentExecutor {
 Four moving parts, in order of how they're exercised at run time:
 
 1. **`templatePack` + `templateManifest()`** — driven by `dmn init`,
-   which copies the executor's prompt templates from
+   which copies every bundled executor's prompt templates from
    `templates/agents/<templatePack>/` into the consumer repo. The
    manifest is per-executor because the on-disk convention differs by
    CLI (Claude Code reads `.claude/commands/`; Codex has no
@@ -52,3 +52,22 @@ Four moving parts, in order of how they're exercised at run time:
 
 - **`claude-code.md`** — the first implementation, baseline.
 - **`codex.md`** — the second implementation; what surprised us.
+
+## Per-step overrides
+
+By default, `dmn.config.ts`'s `executor` applies to the whole run. If it
+is omitted, the workflow step's `agent_executor` is used. Operators can
+override implementation and review independently for one run:
+
+```bash
+dmn run EX-42 \
+  --implement-executor codex \
+  --implement-runner-image example-runner-codex \
+  --review-executor claude-code \
+  --review-runner-image example-runner-claude
+```
+
+Model and effort have matching per-role flags:
+`--implement-model`, `--review-model`, `--implement-effort`, and
+`--review-effort`. Use runner-image overrides when the project needs
+separate Docker overlays for different CLIs.

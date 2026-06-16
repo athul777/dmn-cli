@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { _setConfigForTests, type DmnConfig } from "./config.ts";
 import {
     buildDryRunDockerArgs,
+    type RunStepSettings,
     resolveCodexAuthFile,
     versionText,
 } from "./cli.ts";
@@ -125,6 +126,47 @@ describe("buildDryRunDockerArgs", () => {
         expect(argv).toContain("CODEX_MODEL=gpt-5");
         expect(argv).toContain("CODEX_EFFORT=high");
         expect(argv.some((s) => s.includes(".codex/auth.json"))).toBe(false);
+    });
+
+    test("per-role settings can build Codex implement and Claude review commands", () => {
+        const settings: RunStepSettings = {
+            implement: {
+                executor: "codex",
+                model: "gpt-5",
+                effort: "high",
+                runnerImage: "plexx-runner-codex",
+            },
+            review: {
+                executor: "claude-code",
+                model: "claude-opus-4-7",
+                effort: "max",
+                runnerImage: "plexx-runner-claude",
+            },
+        };
+        _setConfigForTests(BASE_CONFIG);
+
+        const implement = buildDryRunDockerArgs(BASE_CONFIG, "PLX-42", {
+            repoRoot: "/repo",
+            stepSettings: settings,
+            taskType: "implement",
+        });
+        expect(implement).toContain("CODEX_MODEL=gpt-5");
+        expect(implement).toContain("CODEX_EFFORT=high");
+        expect(implement).toContain("plexx-runner-codex");
+        expect(implement).toContain("LINEAR_ID=PLX-42");
+
+        const review = buildDryRunDockerArgs(BASE_CONFIG, "PLX-42", {
+            repoRoot: "/repo",
+            stepSettings: settings,
+            taskType: "review",
+            prNumber: 99,
+        });
+        expect(review).toContain("CLAUDE_MODEL=claude-opus-4-7");
+        expect(review).toContain("CLAUDE_EFFORT=max");
+        expect(review).toContain("plexx-runner-claude");
+        expect(review).toContain("PR_NUMBER=99");
+        expect(review).not.toContain("LINEAR_ID=PLX-42");
+        expect(review).not.toContain("-p");
     });
 });
 

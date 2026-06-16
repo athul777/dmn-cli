@@ -176,7 +176,7 @@ describe("renderTemplate", () => {
 });
 
 describe("init", () => {
-    test("writes both files with rendered content from dmn.config.ts", async () => {
+    test("writes every bundled executor prompt with rendered content from dmn.config.ts", async () => {
         await writeConfig(tempDir, PLEXX_CONFIG_BODY);
         const code = await init(emptyArgv(), tempDir);
         expect(code).toBe(0);
@@ -189,13 +189,23 @@ describe("init", () => {
             tempDir,
             ".claude/commands/review-container.md",
         );
+        const codexImplementPath = join(tempDir, ".dmn/prompts/implement.md");
+        const codexReviewPath = join(tempDir, ".dmn/prompts/review.md");
         const implement = await fs.readFile(implementPath, "utf-8");
         const review = await fs.readFile(reviewPath, "utf-8");
+        const codexImplement = await fs.readFile(codexImplementPath, "utf-8");
+        const codexReview = await fs.readFile(codexReviewPath, "utf-8");
 
         expect(implement).toContain("PLX-XX");
         expect(implement).not.toContain("{{");
         expect(review).toContain("PLX-XX");
         expect(review).not.toContain("{{");
+        expect(codexImplement).toContain("PLX-XX");
+        expect(codexImplement).toContain("${TASK_IDENTIFIER}");
+        expect(codexImplement).not.toContain("{{");
+        expect(codexReview).toContain("PLX-XX");
+        expect(codexReview).toContain("${TASK_IDENTIFIER}");
+        expect(codexReview).not.toContain("{{");
     });
 
     test("second run is byte-identical and skips writing", async () => {
@@ -255,9 +265,10 @@ describe("init", () => {
 
         expect(await exists(join(tempDir, ".claude/commands"))).toBe(false);
         expect(await exists(join(tempDir, ".claude"))).toBe(false);
+        expect(await exists(join(tempDir, ".dmn/prompts"))).toBe(false);
     });
 
-    test("codex executor renders prompts into .dmn/prompts/, not .claude/commands/", async () => {
+    test("codex executor config still renders both packs for mixed runs", async () => {
         const codexConfigBody = `
 const config = {
     projectName: "plexx",
@@ -280,12 +291,10 @@ export default config;
         const code = await init(emptyArgv(), tempDir);
         expect(code).toBe(0);
 
-        // Codex output paths
         expect(await exists(join(tempDir, ".dmn/prompts/implement.md"))).toBe(true);
         expect(await exists(join(tempDir, ".dmn/prompts/review.md"))).toBe(true);
-        // Claude output paths should not be created when executor is codex
-        expect(await exists(join(tempDir, ".claude/commands/implement-container.md"))).toBe(false);
-        expect(await exists(join(tempDir, ".claude/commands/review-container.md"))).toBe(false);
+        expect(await exists(join(tempDir, ".claude/commands/implement-container.md"))).toBe(true);
+        expect(await exists(join(tempDir, ".claude/commands/review-container.md"))).toBe(true);
 
         const implement = await fs.readFile(
             join(tempDir, ".dmn/prompts/implement.md"),

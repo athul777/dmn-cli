@@ -1,22 +1,24 @@
 # dmn agent prompt templates
 
 This directory holds the per-executor prompt-template *packs* that `dmn init`
-renders into each consuming project's `.claude/commands/` directory (or the
-equivalent prompt directory for non-Claude executors). Each subdirectory under
-`agents/` is one pack:
+renders into each consuming project. Claude Code templates go to
+`.claude/commands/`; Codex templates go to `.dmn/prompts/`. Each subdirectory
+under `agents/` is one pack:
 
 ```
 templates/agents/
-└── claude-code/
-    ├── implement-container.template.md  — autonomous implementation protocol for a Linear-issue task
-    └── review-container.template.md     — autonomous review protocol for a GitHub PR
+├── claude-code/
+│   ├── implement-container.template.md  — autonomous implementation protocol for a Linear-issue task
+│   └── review-container.template.md     — autonomous review protocol for a GitHub PR
+└── codex/
+    ├── implement.template.md            — Codex implementation prompt
+    └── review.template.md               — Codex review prompt
 ```
 
-The pack `dmn init` reads is selected by the configured executor's
-`templatePack` field (see `src/executor/types.ts`). Today the only executor is
-`claude-code` (pack: `claude-code`); future executors (Codex, Aider, …) ship
-their own pack alongside it under `templates/agents/<pack-name>/`, and the
-executor factory in `src/executor/index.ts` decides which one to render.
+`dmn init` renders every bundled executor pack so a single repo can run mixed
+workflows, for example Codex implementation followed by Claude Code review.
+The output paths come from each executor's `templateManifest()` (see
+`src/executor/types.ts`).
 
 The templates encode the *autonomous-loop protocol* (never-ask-user rules, REST-only
 GitHub probing, prior-attempt PR detection, verdict-file convention, augmentative
@@ -50,10 +52,9 @@ should be treated as a fatal error by `dmn init`.
 
 A project can set `template: 'opt-out'` in `dmn.config.ts` to suppress template
 rendering altogether. In that mode the project is expected to hand-author its own
-`.claude/commands/implement-container.md` and `.claude/commands/review-container.md`,
-which lets a project diverge from the shared protocol when it must (e.g. an existing
-codebase with strong existing review conventions that the shared template would
-override).
+executor prompt files, which lets a project diverge from the shared protocol
+when it must (e.g. an existing codebase with strong existing review conventions
+that the shared template would override).
 
 ## Protocol vs. project
 

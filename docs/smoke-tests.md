@@ -1,6 +1,6 @@
 # dmn smoke tests
 
-Four manual smoke tests that validate the dmn v0.1 stack end-to-end. Run them
+Four manual smoke tests that validate the dmn stack end-to-end. Run them
 in order; halt on the first failure. There is no CI for these — they exercise
 real docker containers, real Linear, and real GitHub, so they run locally on
 demand whenever a dmn change might affect orchestration behaviour.
@@ -15,13 +15,8 @@ bun link
 ```
 
 Expect: all suites green, `dmn` resolved on PATH (`which dmn` → `~/.bun/bin/dmn`).
-The suite count is the source of truth — at the time of v0.1 the baseline was
-**153 tests across 9 files** (the 123 carried over from `mandala-orch` plus the
-new config / init / template suites).
-
-> Known gap: `dmn --version` is unimplemented; it falls through to the help
-> path and exits 1. Filed as a follow-up rather than fixed here. Use
-> `dmn --help` to confirm the binary is wired.
+The suite count printed by `bun test` is the source of truth. `dmn --version`
+should print the version from `package.json`.
 
 ## 2. Plexx bootstrap + dry-run
 
@@ -29,8 +24,8 @@ new config / init / template suites).
 cd ~/Developer/projects/dmn
 # Pull the prebuilt base image from GHCR (preferred) — or build locally
 # from the Dockerfiles below as a fallback when GHCR is unreachable.
-docker pull ghcr.io/athul777/dmn-runner-base-claude:v0.1
-docker tag  ghcr.io/athul777/dmn-runner-base-claude:v0.1 dmn-runner-base-claude:latest
+docker pull ghcr.io/athul777/dmn-runner-base-claude:v1.0.4
+docker tag  ghcr.io/athul777/dmn-runner-base-claude:v1.0.4 dmn-runner-base-claude:latest
 # docker build -t dmn-runner-common dmn-runner-common/
 # docker build -t dmn-runner-base-claude dmn-runner-base-claude/
 
@@ -41,15 +36,10 @@ dmn run --dry-run POR-XXX                # any id; dry-run does not call Linear
 ```
 
 Expect:
-- `dmn init` prints `is up to date` for both `.claude/commands/*.md` files.
+- `dmn init` prints `is up to date` for `.claude/commands/*.md` and
+  `.dmn/prompts/*.md`.
 - `dmn run --dry-run` prints `Verify no active run at /Users/<you>/.dmn/plexx/active-run.json`
   — i.e. the per-project state path resolved from Plexx's `dmn.config.ts`.
-
-> Known gap: the dry-run output is a generic step list. It does not echo the
-> runner image (`plexx-runner`), the published dev-server ports
-> (`-p 5173:5173 -p 8787:8787`), or the `DMN_TASK_TYPE=implement` env var. The
-> values are all derived correctly at live-run time; only the dry-run preview
-> is sparse. Filed as a follow-up.
 
 ## 3. One real Plexx task end-to-end
 

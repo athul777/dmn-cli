@@ -16,10 +16,6 @@ title + the trigger that promotes it from backlog to active.
 - **`dmn logs <run-id>` time-range filtering** — add `--since`/`--until`
   flags. Trigger: the first multi-hour run whose log is large enough that
   `tail -f` is unreadable.
-- **`dmn --version` flag** — print the package version. Trigger: anyone
-  needs to confirm which dmn build is on PATH (or a release-engineering
-  task asks for it). Currently unimplemented; falls through to help.
-- **Verbose `dmn run --dry-run` output** — include the rendered runner
-  image, published ports, and `DMN_TASK_TYPE=implement` env. Trigger: the
-  next time a consumer adds dmn and wants to verify the spawn shape
-  without inspecting source.
+- **`dmn --version` flag** — shipped after v0.1; prints the package version.
+- **Verbose `dmn run --dry-run` output** — shipped after v0.1; includes the
+  rendered docker args for implement/review steps.

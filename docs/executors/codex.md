@@ -84,13 +84,26 @@ Per-executor names keep the contract local to each CLI.
 
 ### Per-step executor selection
 
-The workflow YAML names `agent_executor: claude-code` per step, but
-v1 (POR-209) does not dispatch on it — the executor is chosen once at
-the CLI layer via `dmn.config.ts`. POR-210 left this alone deliberately:
-the work to make per-step executor selection real is a separate concern,
-and forcing it here would couple the AgentExecutor abstraction to the
-workflow executor's lifecycle. Best done in its own issue once we have
-a real motivating workflow that wants two executors in one task.
+`dmn run` and `dmn run-phase` can override implementation and review
+executor settings independently for one invocation:
+
+```bash
+dmn run EX-42 \
+  --implement-executor codex \
+  --implement-model gpt-5 \
+  --implement-effort high \
+  --implement-runner-image example-runner-codex \
+  --review-executor claude-code \
+  --review-model claude-opus-4-7 \
+  --review-effort max \
+  --review-runner-image example-runner-claude
+```
+
+Precedence is: per-role CLI override, then `dmn.config.ts`'s global
+`executor`, then the workflow step's `agent_executor`. The runner image
+is still `config.runnerImage` unless overridden per role. In practice,
+mixed Codex/Claude runs usually need distinct project runner images so
+each image has the matching CLI and entrypoint.
 
 ### Output-format/stream parsing
 
@@ -124,9 +137,11 @@ real Linear issue from queued → done with Codex requires:
    `OPENAI_API_KEY` remains optional as an API-billing fallback.
 2. The Codex base image built: `docker build -t dmn-runner-base-codex
    dmn-runner-base-codex/` (after building `dmn-runner-common`).
-3. A project config with `executor: { type: "codex", model: "gpt-5" }`.
-4. `dmn init` in the consumer repo (renders prompts to
-   `.dmn/prompts/`).
+3. A project config with `executor: { type: "codex", model: "gpt-5" }`,
+   or per-run `--implement-executor codex` / `--review-executor codex`
+   flags.
+4. `dmn init` in the consumer repo. It renders both Claude Code and
+   Codex prompt packs so mixed workflows have all prompt files available.
 5. `dmn run --dry-run <issue-id>` to confirm the docker argv includes
    placeholder Codex auth-file/API-key wiring without real secrets.
 6. A container auth smoke test after rebuilding the image:

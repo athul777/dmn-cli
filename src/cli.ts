@@ -2,7 +2,7 @@
 import { promises as fs } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { type DmnConfig, getConfig, loadConfig } from "./config.ts";
+import { type DmnConfig, type ExecutorConfig, getConfig, loadConfig } from "./config.ts";
 import { doctor } from "./doctor.ts";
 import { init } from "./init.ts";
 import { extractFilesToModify, formatLintReport, lintIssue, type LintReport } from "./lint.ts";
@@ -15,7 +15,7 @@ import {
     removeWorktree,
     spawnContainer,
 } from "./spawner.ts";
-import { createExecutor } from "./executor/index.ts";
+import { createExecutor, DEFAULT_EXECUTOR_TYPE, type ExecutorEnv } from "./executor/index.ts";
 import { DEFAULT_CODEX_AUTH_FILE } from "./executor/codex.ts";
 import type { AgentExecutor } from "./executor/types.ts";
 import { issueCmd as runIssueCmd } from "./issue.ts";
@@ -65,6 +65,7 @@ import {
 } from "./workflows/loader.ts";
 import { formatValidationErrors, parseWorkflowFile } from "./workflows/parser.ts";
 import type { WorkflowOutputs } from "./workflows/outputs.ts";
+import type { WorkflowStep } from "./workflows/types.ts";
 import {
     filterSkillsByEnv,
     listSkills,
@@ -120,8 +121,8 @@ function helpText(): string {
 Usage:
   dmn init [--force]
   dmn doctor
-  dmn run-phase <linear-project-id> [--dry-run] [--lint] [--slot <name>] [--host-port-offset <n>]
-  dmn run <task-id> [<task-id>...] [--dry-run] [--lint] [--slot <name>] [--host-port-offset <n>]
+  dmn run-phase <linear-project-id> [--dry-run] [--lint] [--slot <name>] [--host-port-offset <n>] [--implement-executor <type>] [--review-executor <type>]
+  dmn run <task-id> [<task-id>...] [--dry-run] [--lint] [--slot <name>] [--host-port-offset <n>] [--implement-executor <type>] [--review-executor <type>]
   dmn lint <task-id-or-path>
   dmn validate-phase-plan <plan-path>
   dmn workflow list
@@ -157,6 +158,16 @@ Flags:
   --host-port-offset <n>  Add <n> to every published dev-server host port
                           so concurrent runs don't fight over the same one.
                           Alias for DMN_HOST_PORT_OFFSET.
+  --implement-executor <type>  Override the implementation step executor
+                          for this run. Supported: claude-code, codex.
+  --review-executor <type>     Override the review step executor for this
+                          run. Supported: claude-code, codex.
+  --implement-model <id> / --review-model <id>
+                          Override the agent model for one step role.
+  --implement-effort <level> / --review-effort <level>
+                          Override the agent effort/reasoning level.
+  --implement-runner-image <image> / --review-runner-image <image>
+                          Override the Docker image for one step role.
 
 Environment:
   LINEAR_API_TOKEN  Personal API token used to fetch Linear issue bodies.
@@ -187,7 +198,44 @@ type Argv = {
 
 /** Flags that consume the following token (or a `=value` suffix) as their
  *  value. Everything else starting with `-` remains a boolean flag. */
-const VALUE_FLAGS = new Set(["--slot", "--host-port-offset"]);
+const VALUE_FLAGS = new Set([
+    "--slot",
+    "--host-port-offset",
+    "--implement-executor",
+    "--implementation-executor",
+    "--review-executor",
+    "--implement-model",
+    "--implementation-model",
+    "--review-model",
+    "--implement-effort",
+    "--implementation-effort",
+    "--review-effort",
+    "--implement-runner-image",
+    "--implementation-runner-image",
+    "--review-runner-image",
+    "--implement-image",
+    "--implementation-image",
+    "--review-image",
+]);
+
+type ExecutorType = ExecutorConfig["type"];
+type StepRole = "implement" | "review";
+
+export type StepRunSettings = {
+    executor?: ExecutorType;
+    model?: string;
+    effort?: string;
+    runnerImage?: string;
+};
+
+export type RunStepSettings = Record<StepRole, StepRunSettings>;
+
+const DEFAULT_RUN_STEP_SETTINGS: RunStepSettings = {
+    implement: {},
+    review: {},
+};
+
+const EXECUTOR_TYPES: readonly ExecutorType[] = ["claude-code", "codex"];
 
 function parseArgv(rawArgs: string[]): Argv {
     const positional: string[] = [];
@@ -234,6 +282,113 @@ function applyRunOverridesToEnv(argv: Argv): void {
     if (slot !== undefined) process.env.DMN_RUN_SLOT = slot;
     const offset = argv.options.get("--host-port-offset");
     if (offset !== undefined) process.env.DMN_HOST_PORT_OFFSET = offset;
+}
+
+function optionValue(argv: Argv, names: string[]): string | undefined {
+    for (const name of names) {
+        const value = argv.options.get(name);
+        if (value !== undefined) return value;
+    }
+    return undefined;
+}
+
+function parseExecutorType(
+    raw: string,
+    source: string,
+): ExecutorType {
+    if ((EXECUTOR_TYPES as readonly string[]).includes(raw)) {
+        return raw as ExecutorType;
+    }
+    throw new Error(
+        `${source} must be one of ${EXECUTOR_TYPES.join(", ")} (got ${JSON.stringify(raw)})`,
+    );
+}
+
+function readStepRunSettings(argv: Argv): RunStepSettings {
+    const implement = readRoleRunSettings(argv, "implement");
+    const review = readRoleRunSettings(argv, "review");
+    return { implement, review };
+}
+
+function readRoleRunSettings(
+    argv: Argv,
+    role: StepRole,
+): StepRunSettings {
+    const prefixAliases = role === "implement"
+        ? ["--implement", "--implementation"]
+        : ["--review"];
+    const executor = optionValue(
+        argv,
+        prefixAliases.map((p) => `${p}-executor`),
+    );
+    const model = optionValue(
+        argv,
+        prefixAliases.map((p) => `${p}-model`),
+    );
+    const effort = optionValue(
+        argv,
+        prefixAliases.map((p) => `${p}-effort`),
+    );
+    const runnerImage = optionValue(
+        argv,
+        prefixAliases.flatMap((p) => [`${p}-runner-image`, `${p}-image`]),
+    );
+    return {
+        executor: executor === undefined
+            ? undefined
+            : parseExecutorType(executor, `${prefixAliases[0]}-executor`),
+        model,
+        effort,
+        runnerImage,
+    };
+}
+
+type StepRuntime = {
+    executor: AgentExecutor;
+    executorType: ExecutorType;
+    image: string;
+};
+
+type StepRuntimeResolver = (
+    step: WorkflowStep,
+    taskType: "implement" | "review",
+) => StepRuntime;
+
+function createStepRuntimeResolver(
+    config: DmnConfig,
+    env: ExecutorEnv,
+    settings: RunStepSettings = DEFAULT_RUN_STEP_SETTINGS,
+): StepRuntimeResolver {
+    const cache = new Map<string, AgentExecutor>();
+
+    return (step, taskType) => {
+        const role = taskType;
+        const override = settings[role];
+        const base = config.executor ?? {
+            type: parseExecutorType(
+                step.agent_executor,
+                `workflow step '${step.name}' agent_executor`,
+            ),
+        };
+        const executorType = override.executor ?? base.type;
+        const inheritBaseOptions = executorType === base.type;
+        const executorConfig: ExecutorConfig = {
+            type: executorType,
+            model: override.model ?? (inheritBaseOptions ? base.model : undefined),
+            effort: override.effort ?? (inheritBaseOptions ? base.effort : undefined),
+        } as ExecutorConfig;
+        const cacheKey = JSON.stringify(executorConfig);
+        let executor = cache.get(cacheKey);
+        if (!executor) {
+            executor = createExecutor({ ...config, executor: executorConfig }, env);
+            cache.set(cacheKey, executor);
+        }
+        return {
+            executor,
+            executorType,
+            image: override.runnerImage ?? config.runnerImage,
+        };
+    };
 }
 
 /**
@@ -309,27 +464,48 @@ function logIntendedActions(steps: string[]): void {
 export function buildDryRunDockerArgs(
     config: DmnConfig,
     taskId: string,
-    opts: { repoRoot: string; hostPortOffset?: number },
+    opts: {
+        repoRoot: string;
+        hostPortOffset?: number;
+        taskType?: "implement" | "review";
+        prNumber?: number;
+        stepSettings?: RunStepSettings;
+    },
 ): string[] {
-    const executor = createExecutor(config, {
+    const taskType = opts.taskType ?? "implement";
+    const step: WorkflowStep = {
+        name: taskType,
+        agent_executor: config.executor?.type ?? DEFAULT_EXECUTOR_TYPE,
+        prompt_template: taskType === "review" ? "review-container" : "implement-container",
+        success_criteria: taskType === "review" ? "review_verdict_approved" : "status_file_ok",
+        outputs_to_next_step: taskType === "implement" ? ["pr_number"] : [],
+        skills: [],
+        retry_policy: {
+            max_strikes: 1,
+            max_transient_retries: 0,
+        },
+    };
+    const resolveRuntime = createStepRuntimeResolver(config, {
         claudeOauthToken: "<claude-code-oauth-token>",
         claudeConfigFile: DEFAULT_CLAUDE_CONFIG_FILE,
         openaiApiKey: "<openai-api-key>",
         codexAuthFile: "<codex-auth-file>",
-    });
+    }, opts.stepSettings ?? DEFAULT_RUN_STEP_SETTINGS);
+    const runtime = resolveRuntime(step, taskType);
     const slug = `${taskId.toLowerCase()}-<slug>`;
-    return executor.buildRunArgs({
-        image: config.runnerImage,
-        taskType: "implement",
-        linearId: taskId,
+    return runtime.executor.buildRunArgs({
+        image: runtime.image,
+        taskType,
+        linearId: taskType === "implement" ? taskId : undefined,
+        prNumber: taskType === "review" ? opts.prNumber ?? 12345 : undefined,
         ghToken: "<gh-token>",
         linearApiKey: "<linear-api-key>",
         bunCacheDir: DEFAULT_BUN_CACHE_DIR,
         worktreeDir: join(opts.repoRoot, ".worktrees", slug),
         repoRoot: opts.repoRoot,
-        containerName: `dmn-${taskId}-implement-<ts>`,
+        containerName: `dmn-${taskId}-${taskType}-<ts>`,
         devServers: config.devServers,
-        publishDevPort: config.devServers.length === 0,
+        publishDevPort: taskType === "implement" && config.devServers.length === 0,
         hostPortOffset: opts.hostPortOffset,
         statusFile: statusFilename(),
         verdictFile: verdictFilename(),
@@ -340,6 +516,22 @@ export function buildDryRunDockerArgs(
 function logDockerSpawn(taskId: string, argv: string[]): void {
     console.log(`[dry-run] ${taskId} spawn:`);
     console.log(`  $ ${argv.join(" ")}`);
+}
+
+function logStepRunSettings(settings: RunStepSettings): void {
+    const lines: string[] = [];
+    for (const role of ["implement", "review"] as const) {
+        const s = settings[role];
+        const parts: string[] = [];
+        if (s.executor) parts.push(`executor=${s.executor}`);
+        if (s.model) parts.push(`model=${s.model}`);
+        if (s.effort) parts.push(`effort=${s.effort}`);
+        if (s.runnerImage) parts.push(`runnerImage=${s.runnerImage}`);
+        if (parts.length > 0) lines.push(`  ${role}: ${parts.join(", ")}`);
+    }
+    if (lines.length === 0) return;
+    console.log("[dry-run] step overrides:");
+    for (const line of lines) console.log(line);
 }
 
 function isIssueId(s: string): boolean {
@@ -432,6 +624,13 @@ async function runPhase(argv: Argv): Promise<number> {
         );
         return 1;
     }
+    let stepSettings: RunStepSettings;
+    try {
+        stepSettings = readStepRunSettings(argv);
+    } catch (e) {
+        console.error(`error: ${(e as Error).message}`);
+        return 1;
+    }
     if (argv.flags.has("--lint")) {
         let queuedIds: string[];
         try {
@@ -465,18 +664,19 @@ async function runPhase(argv: Argv): Promise<number> {
     if (dryRun) {
         console.log(`[dry-run] run-phase`);
         console.log(`  linear_project_id: ${projectId}`);
+        logStepRunSettings(stepSettings);
         logIntendedActions([
             `Verify no active run at ${getDefaultStateDirs().activeRun}.`,
             `Snapshot Todo+Queued issues from Linear project ${projectId}.`,
             `Mass-flip Todo → Queued; apply '${inPhaseRunLabel()}' label.`,
             `Build immutable task list with linear_blocked_by + files_to_modify.`,
             `Write active-run.json (status=running).`,
-            `Loop: pickNext → spawn implement container → watch → spawn review container → mark Done or Todo.`,
+            `Loop: pickNext → spawn configured implement container → watch → spawn configured review container → mark Done or Todo.`,
             `On queue empty: archive active-run.json → runs/<run-id>.json; macOS notification.`,
         ]);
         return 0;
     }
-    return await executePhaseRunLive(projectId);
+    return await executePhaseRunLive(projectId, stepSettings);
 }
 
 async function runTasks(argv: Argv): Promise<number> {
@@ -486,6 +686,13 @@ async function runTasks(argv: Argv): Promise<number> {
         console.error(
             "usage: dmn run <task-id> [<task-id>...] [--dry-run] [--lint]",
         );
+        return 1;
+    }
+    let stepSettings: RunStepSettings;
+    try {
+        stepSettings = readStepRunSettings(argv);
+    } catch (e) {
+        console.error(`error: ${(e as Error).message}`);
         return 1;
     }
     if (argv.flags.has("--lint")) {
@@ -514,12 +721,13 @@ async function runTasks(argv: Argv): Promise<number> {
     if (dryRun) {
         console.log(`[dry-run] run`);
         console.log(`  tasks: ${taskIds.join(", ")}`);
+        logStepRunSettings(stepSettings);
         logIntendedActions([
             `Verify no active run at ${getDefaultStateDirs().activeRun}.`,
             `Fetch each task from Linear; reject any not in Queued state.`,
             `Build immutable task list (no project filter).`,
             `Write active-run.json (status=running, type=tasks).`,
-            `Loop: pickNext → spawn implement container → watch → spawn review container → mark Done or Todo.`,
+            `Loop: pickNext → spawn configured implement container → watch → spawn configured review container → mark Done or Todo.`,
             `On queue empty: archive active-run.json → runs/<run-id>.json; macOS notification.`,
         ]);
         const config = getConfig();
@@ -533,13 +741,27 @@ async function runTasks(argv: Argv): Promise<number> {
         }
         for (const id of taskIds) {
             logDockerSpawn(
-                id,
-                buildDryRunDockerArgs(config, id, { repoRoot, hostPortOffset }),
+                `${id} implement`,
+                buildDryRunDockerArgs(config, id, {
+                    repoRoot,
+                    hostPortOffset,
+                    taskType: "implement",
+                    stepSettings,
+                }),
+            );
+            logDockerSpawn(
+                `${id} review`,
+                buildDryRunDockerArgs(config, id, {
+                    repoRoot,
+                    hostPortOffset,
+                    taskType: "review",
+                    stepSettings,
+                }),
             );
         }
         return 0;
     }
-    return await executeRunLive(taskIds);
+    return await executeRunLive(taskIds, stepSettings);
 }
 
 // ─────────── live run execution (the rest of this file) ───────────
@@ -558,8 +780,11 @@ const PR_DISCOVERY_ATTEMPTS = 4;
  * (skip-and-continue policy). Reuses the shared runLoop with empty
  * blockers so explicit task ordering becomes natural Linear-supplied order.
  */
-async function executeRunLive(taskIds: string[]): Promise<number> {
-    const ctx = await prepareRunContext();
+async function executeRunLive(
+    taskIds: string[],
+    stepSettings: RunStepSettings,
+): Promise<number> {
+    const ctx = await prepareRunContext(stepSettings);
     if (!ctx.ok) return ctx.exitCode;
 
     const issueRefs: Map<string, Issue> = new Map();
@@ -625,7 +850,7 @@ async function executeRunLive(taskIds: string[]): Promise<number> {
         linearApiKey: ctx.linearApiKey,
         hostPortOffset: ctx.hostPortOffset,
         tracker: ctx.tracker,
-        executor: ctx.executor,
+        resolveStepRuntime: ctx.resolveStepRuntime,
         vcs: ctx.vcs,
     });
 
@@ -642,8 +867,11 @@ async function executeRunLive(taskIds: string[]): Promise<number> {
  * run. The snapshot is immutable: issues created mid-run within the same
  * project are NOT picked up.
  */
-async function executePhaseRunLive(projectId: string): Promise<number> {
-    const ctx = await prepareRunContext();
+async function executePhaseRunLive(
+    projectId: string,
+    stepSettings: RunStepSettings,
+): Promise<number> {
+    const ctx = await prepareRunContext(stepSettings);
     if (!ctx.ok) return ctx.exitCode;
 
     let projectIssues;
@@ -767,7 +995,7 @@ async function executePhaseRunLive(projectId: string): Promise<number> {
         linearApiKey: ctx.linearApiKey,
         hostPortOffset: ctx.hostPortOffset,
         tracker: ctx.tracker,
-        executor: ctx.executor,
+        resolveStepRuntime: ctx.resolveStepRuntime,
         vcs: ctx.vcs,
         projectId,
     });
@@ -794,8 +1022,8 @@ type RunContext = {
     hostPortOffset: number;
     /** Issue-tracker provider built from DmnConfig.tracker + process env. */
     tracker: TrackerProvider;
-    /** Agent CLI executor built from DmnConfig.executor + process env. */
-    executor: AgentExecutor;
+    /** Resolves the Agent CLI executor + image for each workflow step. */
+    resolveStepRuntime: StepRuntimeResolver;
     /** VCS provider (GitHub today; GitLab/Gitea later) for PR operations. */
     vcs: VcsProvider;
 };
@@ -808,7 +1036,9 @@ type RunContextErr = { ok: false; exitCode: number };
  * run-phase invocation while one is active produces the canonical
  * "active run in progress" error from one place.
  */
-async function prepareRunContext(): Promise<RunContext | RunContextErr> {
+async function prepareRunContext(
+    stepSettings: RunStepSettings,
+): Promise<RunContext | RunContextErr> {
     const linearToken = resolveLinearToken();
     if (!linearToken) {
         console.error(
@@ -827,12 +1057,18 @@ async function prepareRunContext(): Promise<RunContext | RunContextErr> {
     const openaiApiKey = process.env.OPENAI_API_KEY;
     const codexAuth = await resolveCodexAuthFile(process.env);
     const executorType = getConfig().executor?.type ?? "claude-code";
-    if (executorType === "claude-code" && !claudeOauthToken) {
+    const maybeUsesClaude = executorType === "claude-code" ||
+        stepSettings.implement.executor === "claude-code" ||
+        stepSettings.review.executor === "claude-code";
+    const maybeUsesCodex = executorType === "codex" ||
+        stepSettings.implement.executor === "codex" ||
+        stepSettings.review.executor === "codex";
+    if (maybeUsesClaude && !claudeOauthToken) {
         console.error(
             "warning: CLAUDE_CODE_OAUTH_TOKEN not set; falling back to the host's ~/.claude.json (mounted read-only and copied into place by the runner entrypoint). Long runs may fail on token refresh.",
         );
     }
-    if (executorType === "codex") {
+    if (maybeUsesCodex) {
         if (codexAuth.missingExplicitAuthFile) {
             const fallback = openaiApiKey
                 ? "continuing with OPENAI_API_KEY fallback."
@@ -876,12 +1112,17 @@ async function prepareRunContext(): Promise<RunContext | RunContextErr> {
         return { ok: false, exitCode: 1 };
     }
 
-    const executor = createExecutor(getConfig(), {
+    const executorEnv: ExecutorEnv = {
         claudeOauthToken,
         claudeConfigFile: DEFAULT_CLAUDE_CONFIG_FILE,
         openaiApiKey,
         codexAuthFile: codexAuth.authFile,
-    });
+    };
+    const resolveStepRuntime = createStepRuntimeResolver(
+        getConfig(),
+        executorEnv,
+        stepSettings,
+    );
     const vcs = createVcsProvider(getConfig().vcs ?? { type: "github" }, { cwd: repoRoot });
     const tracker = loadTracker(getConfig(), { apiKey: linearToken });
 
@@ -893,7 +1134,7 @@ async function prepareRunContext(): Promise<RunContext | RunContextErr> {
         linearApiKey,
         hostPortOffset,
         tracker,
-        executor,
+        resolveStepRuntime,
         vcs,
     };
 }
@@ -908,8 +1149,8 @@ type RunLoopArgs = {
     /** Resolved host-port offset, applied to every spawned implement task. */
     hostPortOffset: number;
     tracker: TrackerProvider;
-    /** Agent CLI executor built once per run from the resolved DmnConfig + env. */
-    executor: AgentExecutor;
+    /** Resolves the Agent CLI executor + image for each workflow step. */
+    resolveStepRuntime: StepRuntimeResolver;
     /** VCS provider built once per run from the resolved DmnConfig + env. */
     vcs: VcsProvider;
     /** When set, the run loop re-checks the tracker project after each done task
@@ -961,7 +1202,7 @@ async function runLoop(args: RunLoopArgs): Promise<RunLoopResult> {
             linearApiKey: args.linearApiKey,
             hostPortOffset: args.hostPortOffset,
             tracker,
-            executor: args.executor,
+            resolveStepRuntime: args.resolveStepRuntime,
             vcs: args.vcs,
         });
         if (result.result === "done") {
@@ -1233,11 +1474,8 @@ type ExecuteTaskArgs = {
      *  published dev-server ports. 0 → unchanged. */
     hostPortOffset: number;
     tracker: TrackerProvider;
-    /** Agent CLI executor (claude-code today; codex/aider/… tomorrow).
-     *  Built once per runLoop in prepareRunContext and threaded down to
-     *  the spawn call so a single config decides the executor for every
-     *  container spawned in this run. */
-    executor: AgentExecutor;
+    /** Resolve the Agent CLI executor + Docker image for each workflow step. */
+    resolveStepRuntime: StepRuntimeResolver;
     /** VCS provider (GitHub today) for PR discovery / open / review operations. */
     vcs: VcsProvider;
 };
@@ -1407,6 +1645,16 @@ async function executeTask(args: ExecuteTaskArgs): Promise<TaskResult> {
                 inputs.prNumber !== undefined ? ` PR=${inputs.prNumber}` : ""
             } → ${log}`,
         );
+        let runtime: StepRuntime;
+        try {
+            runtime = args.resolveStepRuntime(step, taskType);
+        } catch (e) {
+            return {
+                outcome: "failed",
+                verdict: null,
+                error: (e as Error).message,
+            };
+        }
         const containerName = `dmn-${task.id}-${step.name}-${Date.now()}`;
         task.container_id = containerName;
         await writeActiveRun(run);
@@ -1416,9 +1664,9 @@ async function executeTask(args: ExecuteTaskArgs): Promise<TaskResult> {
             LINEAR_API_KEY: args.linearApiKey,
         }, args.repoRoot, task.id, step.name);
         const { exitCode } = await spawnContainer(
-            args.executor,
+            runtime.executor,
             {
-                image: config.runnerImage,
+                image: runtime.image,
                 taskType,
                 linearId: taskType === "implement" ? inputs.linearId : undefined,
                 prNumber: inputs.prNumber,
@@ -1439,7 +1687,7 @@ async function executeTask(args: ExecuteTaskArgs): Promise<TaskResult> {
             { logFile: log },
         );
         task.container_id = null;
-        const result = await args.executor.parseStatus({
+        const result = await runtime.executor.parseStatus({
             worktreeDir,
             statusFile: statusFilename(),
             verdictFile: verdictFilename(),
