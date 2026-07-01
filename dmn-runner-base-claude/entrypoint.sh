@@ -63,6 +63,16 @@ else
     PROMPT="/review-container ${PR_NUMBER}"
 fi
 
+# Ultracode (xhigh reasoning + autonomous workflow orchestration) is opt-in
+# per run via CLAUDE_ULTRACODE. There's no `/effort` command in headless
+# `-p` mode, so it's passed through `--settings`. `--dangerously-skip-
+# permissions` already removes the interactive launch prompt, so ultracode
+# runs start immediately; spawned subagents still honour it.
+EXTRA_ARGS=()
+if [ -n "${CLAUDE_ULTRACODE:-}" ]; then
+    EXTRA_ARGS+=(--settings '{"ultracode": true}')
+fi
+
 # Run claude in an `||` context so the ERR trap (which fires regardless of
 # `set +e`) does not classify a normal claude failure as a runner crash.
 EXIT_CODE=0
@@ -72,6 +82,7 @@ claude \
     --mcp-config "$MCP_CONFIG" \
     -p "$PROMPT" \
     --output-format stream-json \
+    "${EXTRA_ARGS[@]}" \
     --dangerously-skip-permissions || EXIT_CODE=$?
 
 # `finalize_run` writes the status file, applies the review-verdict

@@ -245,6 +245,31 @@ describe("buildClaudeDockerRunArgs — implement task", () => {
         expect(cmd).toContain("CLAUDE_EFFORT=max");
     });
 
+    test("defaults implement effort to xhigh and enables ultracode when unset", () => {
+        const cmd = buildClaudeDockerRunArgs(baseImplementArgs, baseRunOpts);
+        expect(cmd).toContain("CLAUDE_EFFORT=xhigh");
+        expect(cmd).toContain("CLAUDE_ULTRACODE=1");
+    });
+
+    test("explicit effort overrides the implement xhigh default (ultracode still on)", () => {
+        const cmd = buildClaudeDockerRunArgs(baseImplementArgs, {
+            ...baseRunOpts,
+            effort: "high",
+        });
+        expect(cmd).toContain("CLAUDE_EFFORT=high");
+        expect(cmd.some((s) => s.startsWith("CLAUDE_EFFORT=xhigh"))).toBe(false);
+        expect(cmd).toContain("CLAUDE_ULTRACODE=1");
+    });
+
+    test("ultracode=false disables ultracode on implement (effort still xhigh)", () => {
+        const cmd = buildClaudeDockerRunArgs(baseImplementArgs, {
+            ...baseRunOpts,
+            ultracode: false,
+        });
+        expect(cmd.some((s) => s.startsWith("CLAUDE_ULTRACODE="))).toBe(false);
+        expect(cmd).toContain("CLAUDE_EFFORT=xhigh");
+    });
+
     test("forwards CLAUDE_MODEL when set on the executor opts", () => {
         const cmd = buildClaudeDockerRunArgs(baseImplementArgs, {
             ...baseRunOpts,
@@ -386,6 +411,21 @@ describe("buildClaudeDockerRunArgs — review task", () => {
     test("does not set LINEAR_ID for review", () => {
         const cmd = buildClaudeDockerRunArgs(baseReviewArgs, baseRunOpts);
         expect(cmd.some((s) => s.startsWith("LINEAR_ID="))).toBe(false);
+    });
+
+    test("review gets no ultracode and no default effort (entrypoint applies max)", () => {
+        const cmd = buildClaudeDockerRunArgs(baseReviewArgs, baseRunOpts);
+        expect(cmd.some((s) => s.startsWith("CLAUDE_ULTRACODE="))).toBe(false);
+        expect(cmd.some((s) => s.startsWith("CLAUDE_EFFORT="))).toBe(false);
+    });
+
+    test("review honours an explicit effort but still gets no ultracode", () => {
+        const cmd = buildClaudeDockerRunArgs(baseReviewArgs, {
+            ...baseRunOpts,
+            effort: "max",
+        });
+        expect(cmd).toContain("CLAUDE_EFFORT=max");
+        expect(cmd.some((s) => s.startsWith("CLAUDE_ULTRACODE="))).toBe(false);
     });
 
     test("does not publish dev-server ports for review tasks even when devServers is non-empty", () => {

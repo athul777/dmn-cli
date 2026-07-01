@@ -38,6 +38,7 @@ export function createExecutor(
                 imageName: ec.imageName,
                 model: ec.model,
                 effort: ec.effort,
+                ultracode: ec.ultracode,
                 claudeOauthToken: env.claudeOauthToken,
                 claudeConfigFile: env.claudeConfigFile,
             });

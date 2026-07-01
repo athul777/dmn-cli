@@ -79,8 +79,14 @@ export type ExecutorConfig =
          *  this becomes `--model <id>`. */
         model?: string;
         /** Effort level forwarded to the agent CLI. For claude-code this
-         *  becomes `--effort <level>` (default: "max"). */
+         *  becomes `--effort <level>`. Per-role defaults apply when unset:
+         *  implement → "xhigh" (to match ultracode), review → "max". */
         effort?: string;
+        /** Ultracode — Claude's xhigh-reasoning + autonomous-workflow
+         *  orchestration mode, forwarded as `--settings '{"ultracode":true}'`.
+         *  Defaults on for implement steps and off for review when unset;
+         *  set explicitly to override (e.g. `false` to disable on implement). */
+        ultracode?: boolean;
     }
     | {
         type: "codex";

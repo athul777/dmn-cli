@@ -168,6 +168,39 @@ describe("buildDryRunDockerArgs", () => {
         expect(review).not.toContain("LINEAR_ID=PLX-42");
         expect(review).not.toContain("-p");
     });
+
+    test("implement runs default to ultracode + xhigh through the resolver", () => {
+        _setConfigForTests(BASE_CONFIG);
+        const argv = buildDryRunDockerArgs(BASE_CONFIG, "PLX-42", {
+            repoRoot: "/repo",
+            taskType: "implement",
+        });
+        expect(argv).toContain("CLAUDE_ULTRACODE=1");
+        expect(argv).toContain("CLAUDE_EFFORT=xhigh");
+    });
+
+    test("executor.ultracode=false disables ultracode on implement through the resolver", () => {
+        const config: DmnConfig = {
+            ...BASE_CONFIG,
+            executor: { type: "claude-code", ultracode: false },
+        };
+        _setConfigForTests(config);
+        const argv = buildDryRunDockerArgs(config, "PLX-42", {
+            repoRoot: "/repo",
+            taskType: "implement",
+        });
+        expect(argv.some((s) => s.startsWith("CLAUDE_ULTRACODE="))).toBe(false);
+    });
+
+    test("review runs never get ultracode through the resolver", () => {
+        _setConfigForTests(BASE_CONFIG);
+        const argv = buildDryRunDockerArgs(BASE_CONFIG, "PLX-42", {
+            repoRoot: "/repo",
+            taskType: "review",
+            prNumber: 7,
+        });
+        expect(argv.some((s) => s.startsWith("CLAUDE_ULTRACODE="))).toBe(false);
+    });
 });
 
 describe("resolveCodexAuthFile", () => {

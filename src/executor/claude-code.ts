@@ -39,12 +39,17 @@ export type ClaudeCodeExecutorOptions = {
      *  and copied to /home/dmn/.claude.json by the entrypoint so claude has
      *  a writable config). */
     claudeConfigFile?: string;
-    /** Claude effort level, passed as CLAUDE_EFFORT env var. Defaults to
-     *  "max" inside the container if unset. */
+    /** Claude effort level, passed as CLAUDE_EFFORT env var. When unset, a
+     *  per-role default is applied: implement → "xhigh", review → the
+     *  entrypoint's "max" default. */
     effort?: string;
     /** Claude model id to use. Defaults to whatever the entrypoint script
      *  hardcodes if unset. */
     model?: string;
+    /** Ultracode toggle (xhigh reasoning + autonomous workflow
+     *  orchestration), forwarded as CLAUDE_ULTRACODE. When unset, defaults
+     *  on for implement tasks and off for review. */
+    ultracode?: boolean;
 };
 
 export const DEFAULT_CLAUDE_CONFIG_FILE = join(homedir(), ".claude.json");
@@ -67,6 +72,7 @@ export function createClaudeCodeExecutor(
                 claudeConfigFile,
                 effort: opts.effort,
                 model: opts.model,
+                ultracode: opts.ultracode,
             });
         },
         async parseStatus(args: ParseStatusArgs): Promise<RunResult> {
@@ -93,6 +99,7 @@ type ClaudeRunArgs = {
     claudeConfigFile: string;
     effort?: string;
     model?: string;
+    ultracode?: boolean;
 };
 
 /**
@@ -134,8 +141,19 @@ export function buildClaudeDockerRunArgs(
     if (task.linearApiKey) {
         env.LINEAR_API_KEY = task.linearApiKey;
     }
-    if (opts.effort) {
-        env.CLAUDE_EFFORT = opts.effort;
+    // Implement runs default to ultracode — Claude's xhigh reasoning plus
+    // autonomous workflow orchestration — since picking up a Linear issue is
+    // exactly the multi-step work it's built for. Review runs stay on the
+    // entrypoint's "max" default with no orchestration. An explicit
+    // `opts.effort` / `opts.ultracode` (from config) overrides the default.
+    const isImplement = task.taskType === "implement";
+    const effort = opts.effort ?? (isImplement ? "xhigh" : undefined);
+    if (effort) {
+        env.CLAUDE_EFFORT = effort;
+    }
+    const ultracode = opts.ultracode ?? isImplement;
+    if (ultracode) {
+        env.CLAUDE_ULTRACODE = "1";
     }
     if (opts.model) {
         env.CLAUDE_MODEL = opts.model;

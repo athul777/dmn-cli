@@ -377,6 +377,16 @@ function createStepRuntimeResolver(
             model: override.model ?? (inheritBaseOptions ? base.model : undefined),
             effort: override.effort ?? (inheritBaseOptions ? base.effort : undefined),
         } as ExecutorConfig;
+        // `ultracode` is claude-code-specific and defaults on for implement
+        // inside the executor; carry the base config's explicit value (the
+        // documented opt-out) through so `ultracode: false` actually reaches
+        // it. Only inherited when the resolved type still matches the base.
+        if (executorType === "claude-code" && inheritBaseOptions) {
+            const baseUltracode = (base as { ultracode?: boolean }).ultracode;
+            if (baseUltracode !== undefined) {
+                (executorConfig as { ultracode?: boolean }).ultracode = baseUltracode;
+            }
+        }
         const cacheKey = JSON.stringify(executorConfig);
         let executor = cache.get(cacheKey);
         if (!executor) {
