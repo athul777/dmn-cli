@@ -34,6 +34,27 @@ dmn run POR-123 \
   --review-runner-image my-project-runner-claude
 ```
 
+### Per-task overrides (Linear labels)
+
+When a phase mixes trivial and gnarly tasks, encode the effort per issue in Linear instead of re-specifying flags every run. Add labels namespaced under your project's `labelPrefix`:
+
+```
+<labelPrefix>/implement-effort:low        # low | medium | high | xhigh | max
+<labelPrefix>/implement-model:claude-opus-4-8
+<labelPrefix>/implement-ultracode:false   # true | false
+<labelPrefix>/review-effort:max
+<labelPrefix>/review-model:claude-sonnet-5
+<labelPrefix>/review-ultracode:true
+```
+
+Every knob is optional and merges field-by-field. An easy ticket can carry just `implement-effort:low` + `implement-ultracode:false` to run cheap (implement defaults to `ultracode` on, so turn it off to actually dial down); a hard one, `implement-effort:max`. Precedence, most-local first:
+
+```
+CLI flag  >  per-issue label  >  config.executor  >  built-in default
+```
+
+So `--implement-effort max` still overrides every label for that run, and a label overrides the `dmn.config.ts` executor block. Malformed labels (unknown effort tier, non-boolean ultracode) are ignored with a warning rather than failing the run, and dmn's own bookkeeping labels (`<labelPrefix>/in-phase-run`, …) are left untouched. Applies to `dmn run` and `dmn run-phase`.
+
 See [docs/operating.md](docs/operating.md) for the full operator guide: every CLI command, monitoring, halt/kill, failure recovery, and state layout.
 
 ## Runner images

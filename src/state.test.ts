@@ -62,6 +62,20 @@ describe("state.ts", () => {
         expect(back).toEqual(run);
     });
 
+    test("per-task overrides survive the persistence round-trip", async () => {
+        const run = sampleRun();
+        run.tasks[0].overrides = {
+            implement: { effort: "low", ultracode: false },
+            review: { model: "claude-sonnet-5" },
+        };
+        await writeActiveRun(run, dirs);
+        const back = await readActiveRun(dirs);
+        expect(back?.tasks[0].overrides).toEqual({
+            implement: { effort: "low", ultracode: false },
+            review: { model: "claude-sonnet-5" },
+        });
+    });
+
     test("write is atomic — no partial file visible during write", async () => {
         const run = sampleRun();
         await writeActiveRun(run, dirs);
