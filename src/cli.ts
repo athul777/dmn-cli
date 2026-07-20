@@ -30,6 +30,7 @@ import {
 } from "./pr.ts";
 import { projectCmd as runProjectCmd } from "./project.ts";
 import { buildSnapshot, type Snapshot } from "./snapshot.ts";
+import { parseTaskOverrides, type TaskOverrides } from "./task-overrides.ts";
 import { loadTracker } from "./tracker/index.ts";
 import { LinearTrackerProvider } from "./tracker/linear.ts";
 import type { Issue, TrackerProvider } from "./tracker/types.ts";
@@ -352,6 +353,10 @@ type StepRuntime = {
 type StepRuntimeResolver = (
     step: WorkflowStep,
     taskType: "implement" | "review",
+    /** Per-issue overrides parsed from the task's Linear labels. Sit between
+     *  CLI flags (most local, win) and the config `executor` block. Omitted for
+     *  paths without an issue in hand (e.g. dry-run). */
+    taskOverrides?: TaskOverrides,
 ) => StepRuntime;
 
 function createStepRuntimeResolver(
@@ -361,10 +366,22 @@ function createStepRuntimeResolver(
 ): StepRuntimeResolver {
     const cache = new Map<string, AgentExecutor>();
 
-    return (step, taskType) => {
+    return (step, taskType, taskOverrides) => {
         const role = taskType;
         const override = settings[role];
-        const base = config.executor ?? {
+        // Per-issue label overrides for this role. Precedence sits below CLI
+        // flags (the more-local operator signal wins) and above the config
+        // `executor` block, so `model ?? effort` fall through CLI → label →
+        // config. Absent for the dry-run path, where behaviour is unchanged.
+        const issue = taskOverrides?.[role];
+        // Widen to exactly the fields read below; the `{ type }` fallback branch
+        // (no `executor` configured) leaves model/effort/ultracode undefined.
+        const base: {
+            type: ExecutorType;
+            model?: string;
+            effort?: string;
+            ultracode?: boolean;
+        } = config.executor ?? {
             type: parseExecutorType(
                 step.agent_executor,
                 `workflow step '${step.name}' agent_executor`,
@@ -374,17 +391,29 @@ function createStepRuntimeResolver(
         const inheritBaseOptions = executorType === base.type;
         const executorConfig: ExecutorConfig = {
             type: executorType,
-            model: override.model ?? (inheritBaseOptions ? base.model : undefined),
-            effort: override.effort ?? (inheritBaseOptions ? base.effort : undefined),
+            // A CLI executor-type switch for this role (inheritBaseOptions=false)
+            // drops BOTH the config block's and the label's model/effort — they
+            // were authored for the base executor, not the CLI-selected one — so
+            // only the CLI-provided value (or the new executor's own default)
+            // survives. When the type is unchanged, precedence is label > config.
+            model: override.model ??
+                (inheritBaseOptions ? (issue?.model ?? base.model) : undefined),
+            effort: override.effort ??
+                (inheritBaseOptions ? (issue?.effort ?? base.effort) : undefined),
         } as ExecutorConfig;
         // `ultracode` is claude-code-specific and defaults on for implement
-        // inside the executor; carry the base config's explicit value (the
-        // documented opt-out) through so `ultracode: false` actually reaches
-        // it. Only inherited when the resolved type still matches the base.
-        if (executorType === "claude-code" && inheritBaseOptions) {
-            const baseUltracode = (base as { ultracode?: boolean }).ultracode;
-            if (baseUltracode !== undefined) {
-                (executorConfig as { ultracode?: boolean }).ultracode = baseUltracode;
+        // inside the executor. A per-issue label wins, then the base config's
+        // explicit value (the documented opt-out) so `ultracode: false` reaches
+        // it — the base only when the resolved type still matches it. Unlike the
+        // free-string model/effort above (dropped on a CLI type-switch), the
+        // label toggle is honoured whenever the *resolved* executor is
+        // claude-code: it's a claude-only boolean and structurally cannot leak
+        // onto another CLI, so it needs no inheritBaseOptions gate of its own.
+        if (executorType === "claude-code") {
+            const baseUltracode = inheritBaseOptions ? base.ultracode : undefined;
+            const ultracode = issue?.ultracode ?? baseUltracode;
+            if (ultracode !== undefined) {
+                (executorConfig as { ultracode?: boolean }).ultracode = ultracode;
             }
         }
         const cacheKey = JSON.stringify(executorConfig);
@@ -480,6 +509,10 @@ export function buildDryRunDockerArgs(
         taskType?: "implement" | "review";
         prNumber?: number;
         stepSettings?: RunStepSettings;
+        /** Per-issue label overrides. The CLI dry-run path leaves this unset
+         *  (dry-run stays offline and never fetches Linear labels); supplied
+         *  directly in tests to exercise the resolver's precedence chain. */
+        taskOverrides?: TaskOverrides;
     },
 ): string[] {
     const taskType = opts.taskType ?? "implement";
@@ -501,7 +534,7 @@ export function buildDryRunDockerArgs(
         openaiApiKey: "<openai-api-key>",
         codexAuthFile: "<codex-auth-file>",
     }, opts.stepSettings ?? DEFAULT_RUN_STEP_SETTINGS);
-    const runtime = resolveRuntime(step, taskType);
+    const runtime = resolveRuntime(step, taskType, opts.taskOverrides);
     const slug = `${taskId.toLowerCase()}-<slug>`;
     return runtime.executor.buildRunArgs({
         image: runtime.image,
@@ -831,6 +864,7 @@ async function executeRunLive(
         pr_number: null,
         container_id: null,
         last_error: null,
+        overrides: taskOverridesFor(issueRefs.get(id)!),
     }));
     const run: ActiveRun = {
         run_id: runId,
@@ -975,6 +1009,7 @@ async function executePhaseRunLive(
         pr_number: null,
         container_id: null,
         last_error: null,
+        overrides: taskOverridesFor(issueRefs.get(s.id)!),
     }));
     const preSatisfiedArr = [...snapshot.preSatisfied];
     const run: ActiveRun = {
@@ -1309,6 +1344,7 @@ async function discoverDynamicTasks(args: {
                 pr_number: null,
                 container_id: null,
                 last_error: null,
+                overrides: taskOverridesFor(issue),
             });
             existingIds.add(issue.id);
             discovered++;
@@ -1657,7 +1693,7 @@ async function executeTask(args: ExecuteTaskArgs): Promise<TaskResult> {
         );
         let runtime: StepRuntime;
         try {
-            runtime = args.resolveStepRuntime(step, taskType);
+            runtime = args.resolveStepRuntime(step, taskType, task.overrides);
         } catch (e) {
             return {
                 outcome: "failed",
@@ -1918,6 +1954,20 @@ function generateRunId(): string {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     return `run-${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}-${pad(d.getUTCHours())}-${pad(d.getUTCMinutes())}`;
+}
+
+/**
+ * Parse an issue's per-task executor overrides from its labels and surface any
+ * malformed-label warnings on stderr (prefixed with the issue id). Returns
+ * `undefined` when the issue carries no override labels, so the resulting
+ * `Task.overrides` stays unset. Shared by every Task-construction site.
+ */
+export function taskOverridesFor(issue: Issue): TaskOverrides | undefined {
+    const parsed = parseTaskOverrides(issue.labels, getConfig().labelPrefix);
+    for (const w of parsed.warnings) {
+        console.error(`warning: ${issue.id}: ${w}`);
+    }
+    return parsed.overrides;
 }
 
 function deriveSlug(issue: Issue): string {

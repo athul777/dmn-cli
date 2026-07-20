@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,8 +7,30 @@ import {
     buildDryRunDockerArgs,
     type RunStepSettings,
     resolveCodexAuthFile,
+    taskOverridesFor,
     versionText,
 } from "./cli.ts";
+import type { Issue } from "./tracker/types.ts";
+
+/** Minimal Issue fixture — only id + labels matter to taskOverridesFor. */
+function issueWithLabels(id: string, labels: string[]): Issue {
+    return {
+        id,
+        nativeId: id,
+        title: "t",
+        description: "",
+        status: "queued",
+        labels,
+        assignee: null,
+        blockers: [],
+        project: null,
+        milestone: null,
+        createdAt: "2026-01-01T00:00:00Z",
+        updatedAt: "2026-01-01T00:00:00Z",
+        completedAt: null,
+        canceledAt: null,
+    };
+}
 
 const BASE_CONFIG: DmnConfig = {
     projectName: "plexx",
@@ -200,6 +222,220 @@ describe("buildDryRunDockerArgs", () => {
             prNumber: 7,
         });
         expect(argv.some((s) => s.startsWith("CLAUDE_ULTRACODE="))).toBe(false);
+    });
+});
+
+describe("per-task label overrides through the resolver", () => {
+    test("implement effort label overrides the xhigh default", () => {
+        _setConfigForTests(BASE_CONFIG);
+        const argv = buildDryRunDockerArgs(BASE_CONFIG, "PLX-42", {
+            repoRoot: "/repo",
+            taskType: "implement",
+            taskOverrides: { implement: { effort: "low" } },
+        });
+        expect(argv).toContain("CLAUDE_EFFORT=low");
+        expect(argv).not.toContain("CLAUDE_EFFORT=xhigh");
+    });
+
+    test("implement model label sets CLAUDE_MODEL", () => {
+        _setConfigForTests(BASE_CONFIG);
+        const argv = buildDryRunDockerArgs(BASE_CONFIG, "PLX-42", {
+            repoRoot: "/repo",
+            taskType: "implement",
+            taskOverrides: { implement: { model: "claude-opus-4-8" } },
+        });
+        expect(argv).toContain("CLAUDE_MODEL=claude-opus-4-8");
+    });
+
+    test("implement ultracode:false label turns off the ultracode default", () => {
+        _setConfigForTests(BASE_CONFIG);
+        const argv = buildDryRunDockerArgs(BASE_CONFIG, "PLX-42", {
+            repoRoot: "/repo",
+            taskType: "implement",
+            taskOverrides: { implement: { ultracode: false } },
+        });
+        expect(argv.some((s) => s.startsWith("CLAUDE_ULTRACODE="))).toBe(false);
+    });
+
+    test("review labels apply to review and do not leak from the implement role", () => {
+        _setConfigForTests(BASE_CONFIG);
+        const argv = buildDryRunDockerArgs(BASE_CONFIG, "PLX-42", {
+            repoRoot: "/repo",
+            taskType: "review",
+            prNumber: 7,
+            taskOverrides: {
+                implement: { effort: "low" },
+                review: { model: "claude-sonnet-5", effort: "max" },
+            },
+        });
+        expect(argv).toContain("CLAUDE_MODEL=claude-sonnet-5");
+        expect(argv).toContain("CLAUDE_EFFORT=max");
+    });
+
+    test("a CLI flag beats a per-task label (more-local signal wins)", () => {
+        _setConfigForTests(BASE_CONFIG);
+        const argv = buildDryRunDockerArgs(BASE_CONFIG, "PLX-42", {
+            repoRoot: "/repo",
+            taskType: "implement",
+            stepSettings: { implement: { effort: "max" }, review: {} },
+            taskOverrides: { implement: { effort: "low" } },
+        });
+        expect(argv).toContain("CLAUDE_EFFORT=max");
+        expect(argv).not.toContain("CLAUDE_EFFORT=low");
+    });
+
+    test("a per-task label beats the config executor block, field by field", () => {
+        const config: DmnConfig = {
+            ...BASE_CONFIG,
+            executor: {
+                type: "claude-code",
+                effort: "high",
+                model: "claude-opus-4-7",
+            },
+        };
+        _setConfigForTests(config);
+        const argv = buildDryRunDockerArgs(config, "PLX-42", {
+            repoRoot: "/repo",
+            taskType: "implement",
+            taskOverrides: { implement: { effort: "max" } },
+        });
+        // label wins on effort …
+        expect(argv).toContain("CLAUDE_EFFORT=max");
+        // … but the un-overridden model still falls through to config.
+        expect(argv).toContain("CLAUDE_MODEL=claude-opus-4-7");
+    });
+
+    test("effort/model labels apply across a codex executor too", () => {
+        const config: DmnConfig = {
+            ...BASE_CONFIG,
+            executor: { type: "codex", model: "gpt-5" },
+        };
+        _setConfigForTests(config);
+        const argv = buildDryRunDockerArgs(config, "PLX-42", {
+            repoRoot: "/repo",
+            taskType: "implement",
+            taskOverrides: { implement: { effort: "low" } },
+        });
+        expect(argv).toContain("CODEX_EFFORT=low");
+        expect(argv).toContain("CODEX_MODEL=gpt-5");
+    });
+
+    test("absent taskOverrides preserves the default implement behaviour", () => {
+        _setConfigForTests(BASE_CONFIG);
+        const argv = buildDryRunDockerArgs(BASE_CONFIG, "PLX-42", {
+            repoRoot: "/repo",
+            taskType: "implement",
+        });
+        expect(argv).toContain("CLAUDE_ULTRACODE=1");
+        expect(argv).toContain("CLAUDE_EFFORT=xhigh");
+    });
+
+    test("review-ultracode:true enables ultracode on a review run", () => {
+        _setConfigForTests(BASE_CONFIG);
+        const argv = buildDryRunDockerArgs(BASE_CONFIG, "PLX-42", {
+            repoRoot: "/repo",
+            taskType: "review",
+            prNumber: 7,
+            taskOverrides: { review: { ultracode: true } },
+        });
+        expect(argv).toContain("CLAUDE_ULTRACODE=1");
+    });
+
+    test("an ultracode label wins over an explicit config executor.ultracode, both directions", () => {
+        // label true beats config false
+        const optOut: DmnConfig = {
+            ...BASE_CONFIG,
+            executor: { type: "claude-code", ultracode: false },
+        };
+        _setConfigForTests(optOut);
+        const on = buildDryRunDockerArgs(optOut, "PLX-42", {
+            repoRoot: "/repo",
+            taskType: "implement",
+            taskOverrides: { implement: { ultracode: true } },
+        });
+        expect(on).toContain("CLAUDE_ULTRACODE=1");
+
+        // label false beats config true
+        const optIn: DmnConfig = {
+            ...BASE_CONFIG,
+            executor: { type: "claude-code", ultracode: true },
+        };
+        _setConfigForTests(optIn);
+        const off = buildDryRunDockerArgs(optIn, "PLX-42", {
+            repoRoot: "/repo",
+            taskType: "implement",
+            taskOverrides: { implement: { ultracode: false } },
+        });
+        expect(off.some((s) => s.startsWith("CLAUDE_ULTRACODE="))).toBe(false);
+    });
+
+    test("implement-side labels apply and the review sibling does not leak in", () => {
+        _setConfigForTests(BASE_CONFIG);
+        const argv = buildDryRunDockerArgs(BASE_CONFIG, "PLX-42", {
+            repoRoot: "/repo",
+            taskType: "implement",
+            taskOverrides: {
+                implement: { effort: "low" },
+                review: { model: "claude-sonnet-5", effort: "max" },
+            },
+        });
+        expect(argv).toContain("CLAUDE_EFFORT=low");
+        expect(argv).not.toContain("CLAUDE_MODEL=claude-sonnet-5");
+        expect(argv).not.toContain("CLAUDE_EFFORT=max");
+    });
+
+    test("a CLI executor-type switch drops the per-issue label model (no cross-executor leak)", () => {
+        // config is claude-code; CLI switches review to codex. A Claude model
+        // label on the issue must NOT reach the codex container.
+        const config: DmnConfig = {
+            ...BASE_CONFIG,
+            executor: { type: "claude-code", model: "claude-opus-4-8" },
+        };
+        _setConfigForTests(config);
+        const argv = buildDryRunDockerArgs(config, "PLX-42", {
+            repoRoot: "/repo",
+            taskType: "review",
+            prNumber: 7,
+            stepSettings: { implement: {}, review: { executor: "codex" } },
+            taskOverrides: { review: { model: "claude-sonnet-5" } },
+        });
+        expect(argv).not.toContain("CODEX_MODEL=claude-sonnet-5");
+        expect(argv.some((s) => s.startsWith("CODEX_MODEL="))).toBe(false);
+    });
+});
+
+describe("taskOverridesFor", () => {
+    test("reads the namespace from config.labelPrefix and returns parsed overrides", () => {
+        _setConfigForTests(BASE_CONFIG); // labelPrefix: "plexx"
+        const overrides = taskOverridesFor(
+            issueWithLabels("PLX-1", ["plexx/implement-effort:low", "auto"]),
+        );
+        expect(overrides).toEqual({ implement: { effort: "low" } });
+    });
+
+    test("returns undefined when the issue has no override labels", () => {
+        _setConfigForTests(BASE_CONFIG);
+        expect(taskOverridesFor(issueWithLabels("PLX-2", ["auto", "ready"])))
+            .toBeUndefined();
+    });
+
+    test("surfaces a malformed-label warning to stderr, prefixed with the issue id", () => {
+        _setConfigForTests(BASE_CONFIG);
+        const errSpy = spyOn(console, "error").mockImplementation(() => {});
+        try {
+            const overrides = taskOverridesFor(
+                issueWithLabels("PLX-3", ["plexx/implement-effort:banana"]),
+            );
+            expect(overrides).toBeUndefined();
+            const msgs = errSpy.mock.calls.map((c) => String(c[0]));
+            expect(
+                msgs.some((m) =>
+                    m.includes("warning: PLX-3:") && m.includes("effort must be one of")
+                ),
+            ).toBe(true);
+        } finally {
+            errSpy.mockRestore();
+        }
     });
 });
 

@@ -122,6 +122,47 @@ snapshot is **immutable**: issues created mid-run inside the same project
 are picked up via the dynamic-discovery loop after each task completes, but
 the original snapshot's task list does not shrink.
 
+### Per-task model / effort / ultracode overrides
+
+Model, effort, and (claude-code) ultracode normally resolve once per run from
+`dmn.config.ts` and the `--implement-*` / `--review-*` flags — the same value
+for every task. When you know some issues in a phase are trivial and others are
+gnarly, right-size each one by labelling the Linear issue, namespaced under the
+project's `labelPrefix`:
+
+```
+<labelPrefix>/implement-effort:low        # low | medium | high | xhigh | max
+<labelPrefix>/implement-model:claude-opus-4-8
+<labelPrefix>/implement-ultracode:false   # true | false
+<labelPrefix>/review-effort:max
+<labelPrefix>/review-model:claude-sonnet-5
+<labelPrefix>/review-ultracode:true
+```
+
+Each knob is optional and merges independently — set only `implement-effort`
+and the model still comes from config. Resolution precedence, most-local wins:
+
+```
+CLI flag  >  per-issue label  >  config.executor  >  built-in default
+```
+
+- A `--implement-effort max` flag overrides the label on every task that run;
+  the label overrides `config.executor`; the config overrides dmn's defaults
+  (implement → `ultracode` on + `xhigh`; review → `max`).
+- Implement defaults to `ultracode` **on**, which forces xhigh + workflow
+  orchestration. To make an easy implement task genuinely cheap, pair
+  `implement-effort:low` with `implement-ultracode:false`.
+- Malformed labels (an unknown effort tier, a non-boolean ultracode) are
+  dropped with a `warning: <ID>: ignoring label …` on stderr — the run still
+  proceeds with the remaining valid overrides.
+- The scheduler stays **label-blind**: these labels affect only *how* a task
+  runs, never *whether* or *when* it is selected. Bookkeeping labels
+  (`<labelPrefix>/in-phase-run`, `<labelPrefix>/needs-human`) are ignored by
+  the parser.
+
+Applies to `dmn run` and `dmn run-phase`. `dmn run --dry-run` stays offline and
+does not fetch labels, so its preview reflects config + flags only.
+
 ### What happens during a task
 
 Per task: dmn creates a worktree (`.worktrees/<slug>/`), spawns an

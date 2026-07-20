@@ -2,6 +2,7 @@ import { promises as fs } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { getConfig } from "./config.ts";
+import type { TaskOverrides } from "./task-overrides.ts";
 
 export type RunType = "phase" | "tasks";
 
@@ -32,6 +33,13 @@ export type Task = {
     pr_number: number | null;
     container_id: string | null;
     last_error: string | null;
+    /**
+     * Per-issue executor overrides parsed from the issue's namespaced labels
+     * (`<labelPrefix>/<role>-<knob>:<value>`). Undefined when the issue carries
+     * no override labels — in which case model/effort/ultracode resolve exactly
+     * as before, from config + CLI flags. See {@link parseTaskOverrides}.
+     */
+    overrides?: TaskOverrides;
 };
 
 export type ActiveRun = {
