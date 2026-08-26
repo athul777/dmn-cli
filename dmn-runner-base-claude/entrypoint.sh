@@ -77,7 +77,7 @@ fi
 # `set +e`) does not classify a normal claude failure as a runner crash.
 EXIT_CODE=0
 claude \
-    --model "${CLAUDE_MODEL:-claude-opus-4-7}" \
+    --model "${CLAUDE_MODEL:-claude-opus-5}" \
     --effort "${CLAUDE_EFFORT:-max}" \
     --mcp-config "$MCP_CONFIG" \
     -p "$PROMPT" \
