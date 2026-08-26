@@ -488,7 +488,8 @@ export class LinearTrackerProvider implements TrackerProvider {
                         name
                         description
                         targetDate
-                        completedAt
+                        status
+                        updatedAt
                         project { id }
                     }
                 }
@@ -501,7 +502,8 @@ export class LinearTrackerProvider implements TrackerProvider {
                     name: string;
                     description: string | null;
                     targetDate: string | null;
-                    completedAt: string | null;
+                    status: string;
+                    updatedAt: string;
                     project: { id: string };
                 }>;
             };
@@ -518,7 +520,8 @@ export class LinearTrackerProvider implements TrackerProvider {
                     name
                     description
                     targetDate
-                    completedAt
+                    status
+                    updatedAt
                     project { id }
                 }
             }
@@ -529,7 +532,8 @@ export class LinearTrackerProvider implements TrackerProvider {
                 name: string;
                 description: string | null;
                 targetDate: string | null;
-                completedAt: string | null;
+                status: string;
+                updatedAt: string;
                 project: { id: string };
             } | null;
         };
@@ -706,12 +710,17 @@ function toCanonicalProject(p: {
     return out;
 }
 
+/** Linear replaced ProjectMilestone.completedAt with a `status` enum
+ *  (unstarted | next | overdue | done). The canonical shape keeps
+ *  `completedAt` as the done marker, so a done milestone borrows
+ *  `updatedAt` as its best-available completion timestamp. */
 function toCanonicalMilestone(m: {
     id: string;
     name: string;
     description: string | null;
     targetDate: string | null;
-    completedAt: string | null;
+    status: string;
+    updatedAt: string;
     project: { id: string };
 }): Milestone {
     const out: Milestone = {
@@ -719,7 +728,7 @@ function toCanonicalMilestone(m: {
         name: m.name,
         project: m.project.id,
         targetDate: m.targetDate,
-        completedAt: m.completedAt,
+        completedAt: m.status === "done" ? m.updatedAt : null,
     };
     if (m.description) out.description = m.description;
     return out;
