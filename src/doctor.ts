@@ -104,7 +104,15 @@ export async function runChecks(deps: DoctorDeps): Promise<DoctorCheck[]> {
             message: `'${baseImage}': ${msg}`,
         });
     } else {
-        const images = new Set(dockerResult.images);
+        // Index both `repo:tag` and bare `repo` so a tag-pinned config
+        // (runnerImage: "x:v1.0.8") and a bare one ("x") both match,
+        // regardless of whether the lister emitted tags.
+        const images = new Set<string>();
+        for (const entry of dockerResult.images) {
+            images.add(entry);
+            const colon = entry.lastIndexOf(":");
+            if (colon > 0) images.add(entry.slice(0, colon));
+        }
         checks.push(imagePresenceCheck(runnerImage, images, "runnerImage"));
         checks.push(imagePresenceCheck(baseImage, images, "base image"));
     }
@@ -272,7 +280,7 @@ export async function defaultListDockerImages(): Promise<
 > {
     try {
         const proc = Bun.spawn(
-            ["docker", "images", "--format", "{{.Repository}}"],
+            ["docker", "images", "--format", "{{.Repository}}:{{.Tag}}"],
             { stdout: "pipe", stderr: "pipe" },
         );
         const [outText, errText] = await Promise.all([
@@ -289,7 +297,7 @@ export async function defaultListDockerImages(): Promise<
         const images = outText
             .split("\n")
             .map((s) => s.trim())
-            .filter((s) => s.length > 0 && s !== "<none>");
+            .filter((s) => s.length > 0 && !s.startsWith("<none>"));
         return { images };
     } catch (e) {
         return { images: [], error: (e as Error).message };

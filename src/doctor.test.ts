@@ -121,6 +121,43 @@ describe("runChecks", () => {
         expect(base.message).toContain("dmn-runner-base-claude");
     });
 
+    test("tagged image list satisfies both bare and tag-pinned names", async () => {
+        // The lister emits `repo:tag`; a bare config name must still match.
+        const bare = makeDeps({
+            listDockerImages: async () => ({
+                images: ["demo-runner:v1.0.8", "dmn-runner-base-claude:v1.0.8"],
+            }),
+        });
+        const bareChecks = await runChecks(bare);
+        expect(byName(bareChecks, "runnerImage built").status).toBe("pass");
+        expect(byName(bareChecks, "base image built").status).toBe("pass");
+
+        // A tag-pinned config name matches only its exact repo:tag entry.
+        const pinned = makeDeps({
+            loadConfig: async () => ({
+                ...BASE_CONFIG,
+                runnerImage: "demo-runner:v1.0.8",
+            }),
+            listDockerImages: async () => ({
+                images: ["demo-runner:v1.0.8", "dmn-runner-base-claude:v1.0.8"],
+            }),
+        });
+        const pinnedChecks = await runChecks(pinned);
+        expect(byName(pinnedChecks, "runnerImage built").status).toBe("pass");
+
+        const wrongTag = makeDeps({
+            loadConfig: async () => ({
+                ...BASE_CONFIG,
+                runnerImage: "demo-runner:v9.9.9",
+            }),
+            listDockerImages: async () => ({
+                images: ["demo-runner:v1.0.8"],
+            }),
+        });
+        const wrongTagChecks = await runChecks(wrongTag);
+        expect(byName(wrongTagChecks, "runnerImage built").status).toBe("fail");
+    });
+
     test("state directory path under home/.dmn/<projectName>", async () => {
         let probed = null as string | null;
         const deps = makeDeps({
